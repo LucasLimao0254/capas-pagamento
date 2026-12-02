@@ -241,12 +241,20 @@ function botoesPassos(p) {
   if (!podeMexer(p) || p.leitura !== 'ok') return '';
   return (PASSOS[p.status] || []).map(s => `<button class="btn ${s.perigo ? 'per' : ''}" data-mv="${p.id}" data-para="${s.para}">${esc(s.txt)}</button>`).join('');
 }
+// Avisos do processo: duplicata, conta que não fecha, dúvida da leitura, data que falta, retenção a recolher
+function avisosHtml(c, comReceb) {
+  const ret = retPendentes(c);
+  return duplicatasDe(c).map(d => `<div class="aviso">⚠ ${esc(textoDup(d))}</div>`).join('') +
+    checar(c).map(x => `<div class="aviso ${x.grave ? '' : 'am'}">⚠ ${esc(x.t)}</div>`).join('') +
+    (comReceb && !c.data_recebimento && exigeReceb(c) ? `<div class="aviso am">⚠ Falta a data de recebimento${c.foto_path ? ' (não estava na capa)' : ''}.</div>` : '') +
+    (ret.length ? `<div class="aviso am">💰 A recolher: ${ret.map(r => r.toUpperCase()).join(' e ')}</div>` : '');
+}
 function renderProcessos() {
   const perf = meuPerfil();
   $('boxLancar').hidden = !podeLancar();
   $('boxSetor').hidden = podeLancar();
   $('boxSetor').innerHTML = perf.setor
-    ? `Você está no <b>${SETORES[perf.setor]}</b>. Toque nos botões dos processos que estão com o seu setor para movê-los.`
+    ? `Você está no <b>${SETORES[perf.setor]}</b>. ${pc ? 'Clique' : 'Toque'} nos botões dos processos que estão com o seu setor para movê-los.`
     : `Você ainda não tem setor definido: pode ver os processos, mas não alterá-los. Peça ao administrador para definir o seu setor.`;
   $('pChips').innerHTML = chipsHtml(filtros.p, [['comigo', 'Com meu setor'], ['parados', 'Parados'], ['retencoes', 'Retenções a recolher']]);
   montarIndiceDup();
@@ -260,10 +268,13 @@ function renderProcessos() {
   const pl = (n, um, varios) => n === 1 ? um : varios.replace('#', n);
   if (envio.total) linhas.push(`<span class="spin"></span><span>Enviando fotos: ${envio.feitas} de ${envio.total}</span>`);
   if (lendo) linhas.push(`<span class="spin"></span><span>${pl(lendo, 'Lendo 1 capa…', 'Lendo # capas…')}</span>`);
-  if (erros) linhas.push(`<span style="color:var(--err)">${pl(erros, '1 capa não foi lida', '# capas não foram lidas')}: toque no cartão para tentar de novo.</span>`);
+  if (erros) linhas.push(`<span style="color:var(--err)">${pl(erros, '1 capa não foi lida', '# capas não foram lidas')}: ${pc ? 'clique na linha' : 'toque no cartão'} para tentar de novo.</span>`);
   if (nParados) linhas.push(`<a href="#" data-ir="parados" style="color:var(--err)">${pl(nParados, '1 processo parado', '# processos parados')} há ${diasParado()}+ dias na mesma etapa ›</a>`);
   if (nRet) linhas.push(`<a href="#" data-ir="retencoes" style="color:var(--warn)">${pl(nRet, '1 processo pago', '# processos pagos')} com ISS/IRRF a recolher ›</a>`);
   $('pResumo').innerHTML = linhas.length ? `<div class="card muted resumo">${linhas.map(l => `<div>${l}</div>`).join('')}</div>` : '';
+  const vazio = `<div class="vazio">${processos.size ? 'Nenhum processo neste filtro.' : (podeLancar() ? `Nenhum processo ainda.<br>${pc ? 'Clique em <b>Adicionar capas</b> ou arraste as fotos para esta janela.' : 'Toque em <b>Adicionar capas</b> e escolha ou tire as fotos.'}` : 'Nenhum processo ainda.')}</div>`;
+  // Computador: tabela ordenável; celular: cartões
+  if (pc) { $('pLista').innerHTML = vis.length ? tabelaHtml(ordenar(vis).slice(0, limites.p)) + botaoMais('p', vis.length) : vazio; return; }
   $('pLista').innerHTML = vis.length ? vis.slice(0, limites.p).map(c => {
     const e = etInfo(c.status);
     const rodape = `<div class="rodape">${etapaPill(c)}<span class="com">com ${esc(e.onde)} ${haDias(diasNaEtapa(c))}</span>${parado(c) ? TAG_PARADO : ''}</div>`;
@@ -272,23 +283,75 @@ function renderProcessos() {
     else if (travada(c)) corpo = `<div class="t"><span>A leitura não terminou</span></div><div class="aviso">A foto não chegou a ser lida (o app pode ter sido fechado durante o envio). ${podeMexer(c) ? 'Toque para ler de novo ou preencher.' : ''}</div>`;
     else if (c.leitura === 'erro') corpo = `<div class="t"><span>Não foi possível ler</span></div><div class="aviso">${esc(c.leitura_erro)} ${podeMexer(c) ? 'Toque para tentar de novo ou preencher.' : ''}</div>`;
     else {
-      const pr = checar(c), dups = duplicatasDe(c), ret = retPendentes(c);
       // etapa logo abaixo do credor: primeiro "em que pé está", depois os detalhes
       corpo = `<div class="t"><span>${esc(c.credor || '(sem credor)')}</span><span>${fmt(montante(c))}</span></div>${rodape}`;
       depois = `<div class="d">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}${c.data_recebimento ? ' · recebido em ' + dataDia(c.data_recebimento) : ''}</div>
         <div class="d">Líq. ${fmt(c.valor_liquido)} · ISS ${c.iss_valor != null ? `<b>${fmt(c.iss_valor)}</b>` : '-'} · IRRF ${c.irrf_valor != null ? `<b>${fmt(c.irrf_valor)}</b>` : '-'}${c.pago_em ? ` · pago em ${dataDia(c.pago_em)}` : ''}</div>
         ${c.nota ? `<div class="d">📝 ${esc(c.nota)}</div>` : ''}
-        ${dups.map(d => `<div class="aviso">⚠ ${esc(textoDup(d))}</div>`).join('')}
-        ${pr.map(x => `<div class="aviso ${x.grave ? '' : 'am'}">⚠ ${esc(x.t)}</div>`).join('')}
-        ${!c.data_recebimento && exigeReceb(c) ? `<div class="aviso am">⚠ Falta a data de recebimento${c.foto_path ? ' (não estava na capa)' : ''}.</div>` : ''}
-        ${ret.length ? `<div class="aviso am">💰 A recolher: ${ret.map(r => r.toUpperCase()).join(' e ')}</div>` : ''}`;
+        ${avisosHtml(c, true)}`;
     }
     return `<div class="proc${parado(c) ? ' parado' : ''}" data-id="${c.id}">
       <div class="topo"><div class="c">${corpo}</div>${podeExcluir(c) ? BTN_DEL(c.id) : ''}</div>
       ${depois}
       ${botoesPassos(c) ? `<div class="acoes">${botoesPassos(c)}</div>` : ''}
     </div>`;
-  }).join('') + botaoMais('p', vis.length) : `<div class="vazio">${processos.size ? 'Nenhum processo neste filtro.' : (podeLancar() ? 'Nenhum processo ainda.<br>Toque em <b>Adicionar capas</b> e escolha ou tire as fotos.' : 'Nenhum processo ainda.')}</div>`;
+  }).join('') + botaoMais('p', vis.length) : vazio;
+}
+
+/* ===================== Computador: tabela de processos ===================== */
+const mqPC = matchMedia('(min-width: 1000px)');
+let pc = mqPC.matches;
+let ordem = ls.get('ordemPC', { col: 'lancado', asc: false });
+const CHAVES = {
+  credor: c => norm(c.credor) || '~',
+  valor: c => montante(c),
+  etapa: c => etInfo(c.status).n * 1e5 - diasNaEtapa(c), // por etapa; na mesma etapa, o mais parado primeiro
+  recebido: c => c.data_recebimento || '',
+  lancado: c => c.criado_em,
+};
+function ordenar(lista) {
+  const k = CHAVES[ordem.col] || CHAVES.lancado, sinal = ordem.asc ? 1 : -1;
+  return [...lista].sort((a, b) => { const x = k(a), y = k(b); return (x > y ? 1 : x < y ? -1 : 0) * sinal || b.criado_em.localeCompare(a.criado_em); });
+}
+const COLUNAS = [['credor', 'Credor · empenho · referente'], ['valor', 'Valor'], ['etapa', 'Etapa'], ['recebido', 'Recebido em'], ['lancado', 'Lançado'], [null, 'Ações']];
+function tabelaHtml(lista) {
+  const cab = COLUNAS.map(([k, t]) => !k ? `<th><span class="sr">${t}</span></th>`
+    : `<th${k === 'valor' ? ' class="num"' : ''} aria-sort="${ordem.col === k ? (ordem.asc ? 'ascending' : 'descending') : 'none'}"><button data-ord="${k}">${t}${ordem.col === k ? (ordem.asc ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
+  return `<table class="tproc"><thead><tr>${cab}</tr></thead><tbody>${lista.map(linhaHtml).join('')}</tbody></table>`;
+}
+function linhaHtml(c) {
+  const e = etInfo(c.status);
+  let cred, valor = '<span class="mut">—</span>';
+  if (lendoDeVerdade(c)) cred = `<span class="spin"></span> Lendo capa…<div class="sub">Enviada por ${esc(c.criado_por_nome || '')}</div>`;
+  else if (travada(c)) cred = `<div class="t1">A leitura não terminou</div><div class="aviso">A foto não chegou a ser lida. ${podeMexer(c) ? 'Clique para ler de novo ou preencher.' : ''}</div>`;
+  else if (c.leitura === 'erro') cred = `<div class="t1">Não foi possível ler</div><div class="aviso">${esc(c.leitura_erro)} ${podeMexer(c) ? 'Clique para tentar de novo ou preencher.' : ''}</div>`;
+  else {
+    cred = `<div class="t1">${esc(c.credor || '(sem credor)')}</div>
+      <div class="sub">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}</div>
+      ${c.nota ? `<div class="sub">📝 ${esc(c.nota)}</div>` : ''}${avisosHtml(c, false)}`;
+    valor = `<div class="t1">${fmt(montante(c))}</div><div class="sub">Líq. ${fmt(c.valor_liquido)}</div>` +
+      (c.iss_valor != null ? `<div class="sub">ISS <b>${fmt(c.iss_valor)}</b></div>` : '') +
+      (c.irrf_valor != null ? `<div class="sub">IRRF <b>${fmt(c.irrf_valor)}</b></div>` : '') +
+      (c.pago_em ? `<div class="sub">pago em ${dataDia(c.pago_em)}</div>` : '');
+  }
+  const receb = c.data_recebimento ? dataDia(c.data_recebimento)
+    : (exigeReceb(c) && c.leitura === 'ok' ? '<span class="aviso am">⚠ falta</span>' : '<span class="mut">—</span>');
+  const bt = botoesPassos(c);
+  return `<tr class="${parado(c) ? 'parado' : ''}" data-id="${c.id}">
+    <td class="cred">${cred}</td>
+    <td class="num">${valor}</td>
+    <td>${etapaPill(c)}<div class="sub">com ${esc(e.onde)} ${haDias(diasNaEtapa(c))}</div>${parado(c) ? TAG_PARADO : ''}</td>
+    <td class="nw">${receb}</td>
+    <td class="nw">${dataCurta(c.criado_em)}<div class="sub">${esc(c.criado_por_nome || '')}</div></td>
+    <td class="acts">${bt ? `<div class="acoes-t">${bt}</div>` : ''}${podeExcluir(c) ? BTN_DEL(c.id) : ''}</td>
+  </tr>`;
+}
+// Foto da capa: no computador, ao lado dos campos; no celular, acima deles
+function posicionarFoto() {
+  const lado = $('edLado'), foto = $('edFoto'), dica = $('edDica');
+  if (pc) lado.append(foto, dica); else $('edErro').after(foto, dica);
+  dica.textContent = pc ? 'Clique na foto para ampliar.' : 'Toque na foto para ampliar.';
+  lado.hidden = !pc || foto.hidden;
 }
 // Desenha 100 por vez (desenhar milhares de cartões deixava o celular lento)
 const POR_PAGINA = 100;
@@ -528,12 +591,12 @@ async function abrirEditor(id) {
   $('edErro').textContent = c.leitura === 'erro' ? 'Leitura falhou: ' + c.leitura_erro
     : travada(c) ? 'A leitura desta capa não terminou. Toque em "Ler de novo" ou preencha os campos e salve.' : '';
   preencherCampos(c);
-  $('edFoto').hidden = true; $('edFoto').removeAttribute('src'); $('edFoto').classList.remove('zoom'); $('edDica').hidden = true;
+  $('edFoto').hidden = true; $('edFoto').removeAttribute('src'); $('edFoto').classList.remove('zoom'); $('edDica').hidden = true; posicionarFoto();
   aplicarEstadoEditor(c);
   $('sheet').classList.add('on');
   if (c.foto_path) {
     sb.storage.from('capas').createSignedUrl(c.foto_path, 600).then(({ data }) => {
-      if (data && editId === id) { $('edFoto').src = data.signedUrl; $('edFoto').hidden = false; $('edDica').hidden = false; }
+      if (data && editId === id) { $('edFoto').src = data.signedUrl; $('edFoto').hidden = false; $('edDica').hidden = false; posicionarFoto(); }
     });
   }
 }
@@ -777,7 +840,7 @@ function irPara(tab) {
   atualizarBusca();
   document.body.classList.toggle('combarra', tab === 'lista' && !$('barra').hidden);
   $('hTitulo').textContent = { processos: 'Processos', lista: 'Relatório', ajustes: 'Ajustes' }[tab];
-  window.scrollTo(0, 0);
+  $("rolagem").scrollTo(0, 0);
 }
 // Nome é obrigatório: pelo menos 3 letras (sem contar espaços).
 const nomeValido = n => (n || '').replace(/\s/g, '').length >= 3;
@@ -842,8 +905,8 @@ const buscaAberta = { p: false, l: false };
 const abaBusca = () => ({ processos: 'p', lista: 'l' })[abaAtual];
 function atualizarBusca() {
   const k = abaBusca();
-  $('bBusca').hidden = !k || $('nav').hidden;
-  for (const [kk, id] of [['p', 'pBusca'], ['l', 'lBusca']]) $(id).hidden = !(buscaAberta[kk] || filtros[kk].busca);
+  $('bBusca').hidden = !k || $('nav').hidden || pc;
+  for (const [kk, id] of [['p', 'pBusca'], ['l', 'lBusca']]) $(id).hidden = !(pc || buscaAberta[kk] || filtros[kk].busca);
   const aberta = !!k && !$(k === 'p' ? 'pBusca' : 'lBusca').hidden;
   $('bBusca').classList.toggle('on', aberta);
   $('bBusca').setAttribute('aria-expanded', aberta);
@@ -869,9 +932,11 @@ $('edFoto').onclick = () => $('edFoto').classList.toggle('zoom');
 $('pResumo').addEventListener('click', e => { const a = e.target.closest('[data-ir]'); if (a) { e.preventDefault(); filtros.p.f = a.dataset.ir; ls.set('filtroEscolhido', true); renderProcessos(); } });
 
 $('pLista').addEventListener('click', e => {
+  const o = e.target.closest('[data-ord]');
+  if (o) { const k = o.dataset.ord; ordem = { col: k, asc: ordem.col === k ? !ordem.asc : ['credor', 'etapa'].includes(k) }; ls.set('ordemPC', ordem); renderProcessos(); return; }
   const d = e.target.closest('[data-del]'); if (d) { excluir(d.dataset.del); return; }
   const m = e.target.closest('[data-mv]'); if (m) { abrirMover(m.dataset.mv, m.dataset.para); return; }
-  const it = e.target.closest('.proc'); if (it) abrirEditor(it.dataset.id);
+  const it = e.target.closest('.proc, tr[data-id]'); if (it) abrirEditor(it.dataset.id);
 });
 $('lLista').addEventListener('change', e => {
   const c = e.target.closest('[data-chk]'); if (!c) return;
@@ -948,6 +1013,37 @@ $('bLocal').onclick = async () => {
   try { const n = await importarLista(st.capas); ls.set('localImportado', true); $('boxLocal').hidden = true; toast(`${n} processo(s) enviado(s).`); }
   catch (er) { toast('Erro: ' + msgErro(er)); }
 };
+// Janela passou a ser larga ou estreita (ou o celular girou): troca o layout na hora
+mqPC.addEventListener('change', ev => { pc = ev.matches; posicionarFoto(); atualizarBusca(); render(); });
+// Teclado: Esc fecha; Ctrl+S salva o processo aberto; "/" vai para a busca
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if ($('edFoto').classList.contains('zoom')) { $('edFoto').classList.remove('zoom'); return; }
+    if (mv) { fecharMover(); return; }
+    if (editId) { fecharEditor(true); return; }
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && editId && !$('edSalvar').hidden) { e.preventDefault(); salvarEditor(); return; }
+  if (e.key === '/' && usuario && !editId && !mv && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    const k = abaBusca(); if (!k) return;
+    e.preventDefault(); buscaAberta[k] = true; atualizarBusca(); $(k === 'p' ? 'pBusca' : 'lBusca').focus();
+  }
+});
+// Arrastar fotos das capas para a janela (computador)
+let arrastando = 0;
+const temArquivos = e => [...(e.dataTransfer?.types || [])].includes('Files');
+window.addEventListener('dragenter', e => { if (!temArquivos(e)) return; e.preventDefault(); if (usuario && podeLancar()) { arrastando++; $('solte').hidden = false; } });
+window.addEventListener('dragover', e => { if (temArquivos(e)) e.preventDefault(); }); // sem isso o navegador abriria a foto
+window.addEventListener('dragleave', e => { if (temArquivos(e) && --arrastando <= 0) { arrastando = 0; $('solte').hidden = true; } });
+window.addEventListener('drop', e => {
+  if (!temArquivos(e)) return;
+  e.preventDefault(); arrastando = 0; $('solte').hidden = true;
+  if (!usuario) return;
+  if (!podeLancar()) { toast('Só o Compras lança processos novos.'); return; }
+  if (editId || mv) { toast('Feche o processo aberto antes de lançar fotos.'); return; }
+  const fotos = [...e.dataTransfer.files].filter(x => x.type.startsWith('image/'));
+  if (!fotos.length) { toast('Arraste fotos das capas (JPG ou PNG).'); return; }
+  irPara('processos'); aoEscolherFotos(fotos);
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && usuario) carregarTudo().catch(() => { }); });
 // dias parados e leituras travadas mudam com o tempo: redesenha a cada minuto
 setInterval(() => { if (usuario && !document.hidden) agendarRender(); }, 60000);

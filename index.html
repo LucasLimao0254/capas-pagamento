@@ -29,16 +29,18 @@
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
-html,body{margin:0;height:100%}
+html,body{margin:0;height:100%;overscroll-behavior:none}
 body{font:16px/1.35 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);
-  padding-bottom:calc(64px + env(safe-area-inset-bottom))}
-body.semnav{padding-bottom:0}
+  display:flex;flex-direction:column;overflow:hidden}
+/* Só o meio rola: a página fica parada, então o cabeçalho e a barra do fundo não acompanham o "esticar" do iPhone */
+#rolagem{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+body.semnav #rolagem{padding-bottom:0}
 b,strong{font-weight:600}
 a{color:var(--acc-txt)}
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 ::selection{background:rgba(145,132,217,.3)}
-header{position:sticky;top:0;z-index:5;background:var(--bg);color:var(--txt);border-bottom:1px solid var(--sub);
+header{flex:none;position:relative;z-index:5;background:var(--bg);color:var(--txt);border-bottom:1px solid var(--sub);
   padding:calc(6px + env(safe-area-inset-top)) 6px 6px 16px;min-height:56px;display:flex;align-items:center;gap:8px}
 header h1{font-size:18px;font-weight:500;margin:0;flex:1}
 header small{color:#B2B6CA;font-size:12px;display:flex;align-items:center;gap:6px}
@@ -148,6 +150,15 @@ label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
 .resumo a{text-decoration:none}
 .resumo a:active{text-decoration:underline}
 .g2 .cheia{grid-column:1/-1}
+/* Só no computador / só no celular */
+.so-pc{display:none}
+nav .marca{display:none}
+.ed-lado{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* Arrastar fotos para a janela */
+#solte{position:fixed;inset:0;z-index:50;background:rgba(22,24,38,.86);display:flex;align-items:center;justify-content:center;pointer-events:none}
+#solte>div{border:2px dashed var(--acc);border-radius:14px;padding:44px 60px;text-align:center;font-size:20px;font-weight:500;color:var(--acc-claro);background:var(--card)}
+#solte small{display:block;margin-top:8px;font-size:14px;font-weight:400;color:var(--mut)}
 .titulo-box{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .pessoa{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--lin);flex-wrap:wrap}
 .pessoa .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
@@ -165,6 +176,86 @@ body.combarra #toast{bottom:calc(136px + env(safe-area-inset-bottom))} /* não c
 .vazio{text-align:center;color:var(--mut);padding:36px 12px}
 .centro{max-width:420px;margin:8vh auto 0}
 code{color:var(--acc-claro)}
+
+/* ===================== Computador (tela larga) ===================== */
+@media (min-width:1000px){
+  .so-pc{display:inline}
+  #rolagem{padding-bottom:0}
+  body:not(.semnav){padding-left:232px}
+  header{padding:12px 28px;min-height:64px;border-bottom-color:var(--lin)}
+  header h1{font-size:22px;font-weight:600}
+  main{max-width:1480px;padding:20px 28px 40px}
+  .centro{margin-top:12vh}
+  .btn{cursor:pointer}
+  .btn:hover{background:rgba(145,132,217,.12)}
+  .btn.sec:hover,.btn.per:hover{background:#2A2C3A}
+  /* Menu lateral */
+  nav{top:0;right:auto;width:232px;flex-direction:column;gap:4px;border-top:0;border-right:1px solid var(--lin);padding:0 12px 16px}
+  nav .marca{display:block;padding:22px 10px 26px;font-size:17px;font-weight:600;line-height:1.25;color:var(--txt)}
+  nav button{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;padding:10px 12px;font-size:15px;border-radius:8px;color:var(--txt);min-height:44px;cursor:pointer}
+  nav button:hover{background:#2A2C3A}
+  nav button.on{background:var(--acc-tint);color:var(--acc-claro)}
+  nav button svg{width:20px;height:20px}
+  /* Processos: barra de lançamento numa linha só */
+  #boxLancar{display:flex;align-items:center;gap:16px;padding:12px 16px}
+  #boxLancar>.row{flex:none}
+  #boxLancar .lanc-sub{margin:0;flex:none;flex-direction:row-reverse;gap:16px}
+  .dica-arrastar{margin-left:auto;color:var(--mut);font-size:13px}
+  .chips{flex-wrap:wrap;overflow:visible;margin:0;padding:0 0 10px}
+  .chips button{min-height:34px;padding:5px 12px;cursor:pointer}
+  .chips button:hover{border-color:var(--acc)}
+  #pBusca,#lBusca{max-width:520px;margin:4px 0 12px}
+  /* Tabela de processos */
+  .tproc{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border-radius:8px;box-shadow:0 0 0 1px var(--lin);margin:6px 0 12px;font-size:14px}
+  .tproc th{position:sticky;top:0;z-index:2;background:var(--card);text-align:left;font-weight:500;font-size:12.5px;color:var(--mut);border-bottom:1px solid var(--lin);padding:0}
+  .tproc th.num{text-align:right}
+  .tproc th:first-child{border-top-left-radius:8px}
+  .tproc th:last-child{border-top-right-radius:8px}
+  .tproc th button{border:0;background:none;color:inherit;font:inherit;padding:10px 12px;width:100%;text-align:inherit;cursor:pointer;white-space:nowrap}
+  .tproc th button:hover{color:var(--txt)}
+  .tproc th[aria-sort=ascending] button,.tproc th[aria-sort=descending] button{color:var(--acc-txt)}
+  .tproc td{padding:10px 12px;border-top:1px solid var(--lin);vertical-align:top}
+  .tproc tbody tr:first-child td{border-top:0}
+  .tproc tbody tr{cursor:pointer}
+  .tproc tbody tr:hover td{background:#2A2C3A}
+  .tproc tr.parado td:first-child{box-shadow:inset 3px 0 0 #C25C63}
+  .tproc .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .tproc .nw{white-space:nowrap}
+  .tproc .t1{font-weight:500}
+  .tproc .sub{font-size:12.5px;color:var(--mut);margin-top:2px}
+  .tproc .sub b{color:var(--dest);font-weight:500}
+  .tproc .cred{min-width:260px;overflow-wrap:anywhere}
+  .tproc .mut{color:var(--mut)}
+  .tproc .tag{margin:4px 0 0}
+  .tproc .acts{width:1%;white-space:nowrap}
+  .acoes-t{display:inline-flex;flex-direction:column;gap:6px;vertical-align:top}
+  .acoes-t .btn{min-height:34px;padding:6px 10px;font-size:13px;white-space:normal;width:210px;text-align:center}
+  .tproc .del{display:inline-flex;margin:0 0 0 4px;width:36px;height:36px;vertical-align:top;cursor:pointer}
+  /* Editor: painel à direita, com a foto da capa ao lado dos campos */
+  .sheet{justify-content:flex-end;align-items:stretch}
+  .sheet>div::before{display:none}
+  #sheet>.ed{display:flex;padding:0;width:auto;max-width:96vw;max-height:none;height:100%;border-radius:0;overflow:hidden}
+  .ed-main{width:500px;max-width:100%;overflow:auto;padding:18px 22px 24px}
+  .ed-lado{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:min(52vw,760px);background:#0E0F18;border-right:1px solid var(--lin);padding:16px}
+  .ed-lado .foto{width:auto;max-width:100%;max-height:calc(100vh - 64px);object-fit:contain;margin:0}
+  .ed-lado .foto.zoom{width:100%;max-height:none}
+  .sheet h2 button{cursor:pointer}
+  #mover{align-items:center;justify-content:center}
+  #mover>div{max-width:520px;border-radius:12px;padding:18px 22px 22px}
+  /* Relatório em duas colunas */
+  #lLista{columns:2;column-gap:16px}
+  .grupo{break-inside:avoid;margin:0 0 16px}
+  .sel{cursor:pointer}
+  .row>.btn.peq{flex:none}
+  .barra{left:232px;bottom:0;max-width:none;padding:12px 28px}
+  #tab-lista{padding-bottom:80px}
+  /* Ajustes em duas colunas */
+  #tab-ajustes.on{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row dense;gap:0 16px;align-items:start}
+  #boxAdmin{grid-column:1/-1}
+  #tab-ajustes>.row{grid-column:1/-1;max-width:260px}
+  #toast{bottom:28px;left:calc(50% + 116px)}
+  body.combarra #toast{bottom:92px}
+}
 </style>
 </head>
 <body class="semnav">
@@ -172,7 +263,7 @@ code{color:var(--acc-claro)}
   <button class="hbtn" id="bBusca" aria-label="Buscar" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
 </header>
 
-<main>
+<div id="rolagem"><main>
   <!-- SEM CONFIGURAÇÃO -->
   <section id="telaConfig" class="centro" hidden>
     <div class="card"><b>App ainda não configurado</b>
@@ -217,6 +308,7 @@ code{color:var(--acc-claro)}
         <label class="check"><input type="checkbox" id="chkDiarias"> Lançar como "Diárias"</label>
         <button class="btn sec" id="bManual">Lançar manual</button>
       </div>
+      <span class="so-pc dica-arrastar">ou arraste as fotos para esta janela</span>
       <input type="file" id="fotos" accept="image/*" multiple hidden>
     </div>
     <div class="card muted" id="boxSetor" hidden></div>
@@ -296,16 +388,19 @@ code{color:var(--acc-claro)}
     </div>
     <div class="row" style="margin:18px 0 4px"><button class="btn per" id="bSair">Sair da conta</button></div>
   </section>
-</main>
+</main></div>
 
 <nav id="nav" hidden>
+  <div class="marca">Protocolo<br>de Pagamento</div>
   <button data-tab="processos" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>Processos</button>
   <button data-tab="lista"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>Relatório</button>
   <button data-tab="ajustes"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.3l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2.3-1.3L14 3h-4l-.3 2.5a7 7 0 0 0-2.3 1.3l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .9.1 1.3l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2.3 1.3L10 21h4l.3-2.5a7 7 0 0 0 2.3-1.3l2.3 1 2-3.4-2-1.5c.1-.4.1-.9.1-1.3z"/></svg>Ajustes</button>
 </nav>
 
 <!-- EDITOR -->
-<div class="sheet" id="sheet"><div>
+<div class="sheet" id="sheet"><div class="ed">
+  <div class="ed-lado" id="edLado" hidden></div><!-- no computador, a foto da capa fica aqui, ao lado dos campos -->
+  <div class="ed-main">
   <h2><span id="edTit">Processo</span><button id="edX" aria-label="Fechar">×</button></h2>
   <div id="edEtapa"></div>
   <div id="edAcoes" class="acoes"></div>
@@ -333,6 +428,7 @@ code{color:var(--acc-claro)}
   </div>
   <button class="link-per" id="edExcluir">Excluir processo…</button>
   <div id="edInfo" class="muted" style="margin-top:12px"></div>
+  </div>
 </div></div>
 
 <!-- MOVER PROCESSO (botões de etapa) -->
@@ -349,6 +445,7 @@ code{color:var(--acc-claro)}
   <div class="row" style="margin-top:12px"><button class="btn" id="mvOk">Confirmar</button></div>
 </div></div>
 <div id="toast" role="status"></div>
+<div id="solte" hidden><div>Solte as fotos para lançar as capas<small>Para Diárias, marque "Lançar como Diárias" antes de soltar.</small></div></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>

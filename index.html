@@ -159,6 +159,15 @@ nav .marca{display:none}
 #solte{position:fixed;inset:0;z-index:50;background:rgba(22,24,38,.86);display:flex;align-items:center;justify-content:center;pointer-events:none}
 #solte>div{border:2px dashed var(--acc);border-radius:14px;padding:44px 60px;text-align:center;font-size:20px;font-weight:500;color:var(--acc-claro);background:var(--card)}
 #solte small{display:block;margin-top:8px;font-size:14px;font-weight:400;color:var(--mut)}
+/* Credores cadastrados */
+.credor{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--lin)}
+.credor:first-child{border-top:0}
+.credor .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
+.credor .btn{flex:none}
+#cLista{max-height:440px;overflow:auto;margin-top:8px}
+.dica-credor{font-size:12.5px;color:var(--mut);margin-top:4px}
+.dica-credor b{color:var(--txt);font-weight:500}
+button.link{border:0;background:none;color:var(--acc-txt);padding:0 2px;font:inherit;text-decoration:underline;cursor:pointer}
 .titulo-box{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .pessoa{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--lin);flex-wrap:wrap}
 .pessoa .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
@@ -352,6 +361,12 @@ code{color:var(--acc-claro)}
       <p class="muted">Defina o setor de cada pessoa. Sem setor, a pessoa só visualiza. Para cadastrar alguém novo: painel do Supabase → Authentication → Users → Add user.</p>
       <div id="aEquipe"></div>
     </div>
+    <div class="card" id="boxCredores">
+      <div class="titulo-box"><b>Credores cadastrados</b><span class="muted" id="cTotal"></span></div>
+      <p class="muted">A leitura das capas usa estes nomes, para o mesmo credor sair sempre escrito igual. Credor novo entra sozinho na lista quando um processo é lido ou salvo.</p>
+      <input type="search" id="cBusca" placeholder="Buscar credor…" aria-label="Buscar credor">
+      <div id="cLista"></div>
+    </div>
     <div class="card">
       <b>Alertas</b>
       <label for="diasParado">Avisar processo parado na mesma etapa há mais de</label>
@@ -407,7 +422,9 @@ code{color:var(--acc-claro)}
   <div id="edErro" class="aviso"></div>
   <img id="edFoto" class="foto" alt="Foto da capa — toque para ampliar" hidden>
   <div class="dica-foto" id="edDica" hidden>Toque na foto para ampliar.</div>
-  <label for="e_credor">Credor</label><input type="text" id="e_credor">
+  <label for="e_credor">Credor</label><input type="text" id="e_credor" list="listaCredores" autocomplete="off" aria-describedby="edCredorDica">
+  <datalist id="listaCredores"></datalist>
+  <div id="edCredorDica" class="dica-credor" hidden></div>
   <label id="lblEmp" for="e_empenho">Empenho</label><input type="text" id="e_empenho">
   <div class="g2">
     <div><label for="e_data_recebimento">Data de recebimento</label><input type="date" id="e_data_recebimento" aria-describedby="edRecebAviso"></div>

@@ -94,7 +94,37 @@ function mensagemErro(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-async function lerComClaude(foto: Uint8Array, mediaType: string, modelo: string) {
+// ---------- Credores cadastrados: o mesmo credor sempre com o mesmo nome ----------
+// Mesma regra do app e do banco: sem acentos, minúsculas, sem LTDA/ME/EPP/EIRELI/S.A., só letras e números.
+const normNome = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+  .replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, "").replace(/[^a-z0-9]/g, "");
+function distancia(a: string, b: string): number {
+  let ant = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const atual = [i];
+    for (let j = 1; j <= b.length; j++) atual[j] = Math.min(ant[j] + 1, atual[j - 1] + 1, ant[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    ant = atual;
+  }
+  return ant[b.length];
+}
+// Nome cadastrado igual → usa ele. Quase igual (erro de leitura de 1 ou 2 letras) → usa o cadastrado.
+// Parecido, mas pode ser outra empresa → mantém o lido e avisa para conferir.
+function padronizar(lido: string, lista: string[]): { nome: string; aviso?: string } {
+  const n = normNome(lido);
+  if (!n) return { nome: lido };
+  let melhor = "", nota = 0;
+  for (const c of lista) {
+    const m = normNome(c);
+    if (m === n) return { nome: c };
+    const r = 1 - distancia(m, n) / Math.max(m.length, n.length);
+    if (r > nota) { nota = r; melhor = c; }
+  }
+  if (nota >= 0.9 && n.length >= 6) return { nome: melhor };
+  if (nota >= 0.75) return { nome: lido, aviso: `Credor parecido com "${melhor}", já cadastrado: confira se é o mesmo.` };
+  return { nome: lido };
+}
+
+async function lerComClaude(foto: Uint8Array, mediaType: string, modelo: string, credores: string[]) {
   const client = new Anthropic(); // usa ANTHROPIC_API_KEY
   const pedido = {
     model: modelo,
@@ -105,7 +135,12 @@ async function lerComClaude(foto: Uint8Array, mediaType: string, modelo: string)
       role: "user",
       content: [
         { type: "image", source: { type: "base64", media_type: mediaType, data: base64(foto) } },
-        { type: "text", text: "Leia esta capa de processo de pagamento." },
+        {
+          type: "text",
+          text: "Leia esta capa de processo de pagamento." + (credores.length
+            ? "\n\nCredores já cadastrados (se o credor da capa for um destes, escreva o nome exatamente como na lista; se for outro, transcreva como está na capa):\n" + credores.map((c) => "- " + c).join("\n")
+            : ""),
+        },
       ],
     }],
   };
@@ -144,7 +179,9 @@ async function processar(id: string, modelo: string) {
     if (!p.foto_path) throw new Error("Processo sem foto.");
     const { data: arq, error: e2 } = await admin.storage.from("capas").download(p.foto_path);
     if (e2 || !arq) throw new Error("Não foi possível abrir a foto no servidor.");
-    const d = await lerComClaude(new Uint8Array(await arq.arrayBuffer()), arq.type || "image/jpeg", modelo);
+    const { data: cad } = await admin.from("credores").select("nome").order("nome");
+    const credores = (cad ?? []).map((c: { nome: string }) => c.nome);
+    const d = await lerComClaude(new Uint8Array(await arq.arrayBuffer()), arq.type || "image/jpeg", modelo, credores);
     if (!d.credor && d.valor == null && d.valor_liquido == null) throw new Error(d.duvida || "Não parece uma capa de processo.");
     const lido = String(d.credor || "").trim();
     let campos: string[] = Array.isArray(d.duvida_campos) ? d.duvida_campos : [];
@@ -158,7 +195,12 @@ async function processar(id: string, modelo: string) {
       upd.credor = "Diárias"; upd.empenho = lido;
       campos = campos.map((k) => (k === "credor" ? "empenho" : k));
     } else {
-      upd.credor = lido; upd.empenho = String(d.empenho || "").trim();
+      const pad = padronizar(lido, credores);
+      upd.credor = pad.nome; upd.empenho = String(d.empenho || "").trim();
+      if (pad.aviso) {
+        upd.duvida = [upd.duvida, pad.aviso].filter(Boolean).join(" ");
+        if (!campos.includes("credor")) campos = [...campos, "credor"];
+      }
     }
     upd.duvida_campos = campos;
     for (const k of CAMPOS_NUM) upd[k] = num(d[k]);

@@ -361,6 +361,95 @@ create policy "proprio ou admin altera" on public.perfis for update to authentic
 do $$ begin alter publication supabase_realtime add table public.processos; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.perfis; exception when duplicate_object then null; end $$;
 
+-- ============ Credores (nomes padronizados) ============
+-- Lista dos nomes das empresas, para o mesmo credor sair sempre escrito igual.
+-- A leitura da capa recebe esta lista e usa o nome cadastrado; nomes novos entram sozinhos
+-- quando um processo é lido ou salvo. Só o administrador renomeia, junta ou remove.
+create or replace function public.norm_credor(t text) returns text
+language sql immutable as $$
+  -- sem acentos, minúsculas, sem LTDA/ME/EPP/EIRELI/S.A., só letras e números (igual ao app)
+  select regexp_replace(
+           regexp_replace(lower(translate(coalesce(t, ''),
+             'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇáàâãäéèêëíìîïóòôõöúùûüç',
+             'AAAAAEEEEIIIIOOOOOUUUUCaaaaaeeeeiiiiooooouuuuc')),
+             '\m(ltda|me|epp|eireli|s/?a)\M', '', 'g'),
+           '[^a-z0-9]', '', 'g')
+$$;
+
+create table if not exists public.credores (
+  id        bigint generated always as identity primary key,
+  nome      text not null,
+  nome_norm text not null,
+  criado_em timestamptz not null default now()
+);
+create unique index if not exists credores_nome_norm_idx on public.credores (nome_norm);
+
+-- Primeira vez: cadastra os credores que já existem nos processos (a grafia mais usada de cada um)
+insert into public.credores (nome, nome_norm)
+select nome, nn from (
+  select c as nome, public.norm_credor(c) as nn,
+         row_number() over (partition by public.norm_credor(c) order by count(*) desc, max(criado_em) desc) as rn
+  from (select btrim(regexp_replace(credor, '\s+', ' ', 'g')) as c, criado_em from public.processos
+        where leitura = 'ok' and btrim(credor) not in ('', 'Diárias')) t
+  group by c
+) x
+where rn = 1 and nn <> ''
+on conflict (nome_norm) do nothing;
+
+-- Credor novo num processo lido/salvo → entra na lista (se ainda não houver um com o mesmo nome)
+create or replace function public.credor_novo() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare n text := btrim(regexp_replace(coalesce(new.credor, ''), '\s+', ' ', 'g'));
+begin
+  if new.leitura = 'ok' and n not in ('', 'Diárias') and public.norm_credor(n) <> ''
+     and (tg_op = 'INSERT' or new.credor is distinct from old.credor or old.leitura <> 'ok') then
+    insert into credores (nome, nome_norm) values (n, public.norm_credor(n)) on conflict (nome_norm) do nothing;
+  end if;
+  return null;
+end $$;
+drop trigger if exists credor_novo on public.processos;
+create trigger credor_novo after insert or update on public.processos
+  for each row execute function public.credor_novo();
+
+-- Renomear (corrige também os processos com esse credor). Se o novo nome já existir, junta os dois.
+create or replace function public.renomear_credor(p_id bigint, p_nome text) returns void
+language plpgsql security definer set search_path = public as $$
+declare velho credores; alvo bigint; n text := btrim(regexp_replace(coalesce(p_nome, ''), '\s+', ' ', 'g'));
+begin
+  if auth.uid() is null or not sou_admin() then raise exception 'Só o administrador altera a lista de credores.'; end if;
+  if norm_credor(n) = '' or n = 'Diárias' then raise exception 'Informe um nome válido.'; end if;
+  select * into velho from credores where id = p_id for update;
+  if velho.id is null then raise exception 'Credor não encontrado.'; end if;
+  select id into alvo from credores where nome_norm = norm_credor(n) and id <> p_id;
+  if alvo is not null then
+    delete from credores where id = velho.id;               -- junta com o que já existia
+    update credores set nome = n where id = alvo;
+  else
+    update credores set nome = n, nome_norm = norm_credor(n) where id = p_id;
+  end if;
+  update processos set credor = n where credor <> 'Diárias' and norm_credor(credor) = velho.nome_norm and credor <> n;
+end $$;
+
+-- Remover um nome errado da lista (os processos não mudam)
+create or replace function public.excluir_credor(p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or not sou_admin() then raise exception 'Só o administrador altera a lista de credores.'; end if;
+  delete from credores where id = p_id;
+end $$;
+
+revoke all on public.credores from anon;
+grant select on public.credores to authenticated;
+do $$ begin
+  grant all on public.credores to service_role;
+exception when undefined_object then null; end $$;
+revoke execute on function public.renomear_credor(bigint, text), public.excluir_credor(bigint) from public, anon;
+grant execute on function public.norm_credor(text), public.renomear_credor(bigint, text), public.excluir_credor(bigint) to authenticated;
+alter table public.credores enable row level security;
+drop policy if exists "logados leem" on public.credores;
+create policy "logados leem" on public.credores for select to authenticated using (true);
+do $$ begin alter publication supabase_realtime add table public.credores; exception when duplicate_object then null; end $$;
+
 -- ============ Fotos das capas (privadas, só para logados) ============
 insert into storage.buckets (id, name, public) values ('capas', 'capas', false)
   on conflict (id) do nothing;

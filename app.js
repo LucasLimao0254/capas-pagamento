@@ -66,6 +66,7 @@ const CFG = window.CAPAS_CONFIG || {};
 let sb = null, usuario = null;
 let processos = new Map(); // id -> processo
 let perfis = new Map();    // id -> perfil
+let credores = new Map();  // id -> { id, nome } (nomes padronizados)
 let canal = null;
 const meuPerfil = () => (usuario && perfis.get(usuario.id)) || { setor: null, admin: false, nome: '' };
 const souAdmin = () => !!meuPerfil().admin;
@@ -87,8 +88,14 @@ async function carregarPerfis() {
   if (error) throw error;
   perfis = new Map(data.map(p => [p.id, p]));
 }
+async function carregarCredores() {
+  const { data, error } = await sb.from('credores').select('id, nome').order('nome');
+  if (error) { console.warn('credores', error); return; } // banco ainda sem a lista: segue sem ela
+  credores = new Map(data.map(c => [c.id, c]));
+  atualizarListaCredores();
+}
 async function carregarTudo() {
-  await carregarPerfis();
+  await Promise.all([carregarPerfis(), carregarCredores()]);
   const todos = [];
   for (let de = 0; ; de += 1000) {
     const { data, error } = await sb.from('processos').select('*').order('criado_em', { ascending: false }).range(de, de + 999);
@@ -118,6 +125,10 @@ function assinarTempoReal() {
       if (ev.eventType === 'DELETE') perfis.delete(ev.old.id); else perfis.set(ev.new.id, ev.new);
       agendarRender(); renderAjustes();
       if (editId && processos.get(editId)) aplicarEstadoEditor(processos.get(editId)); // mudou o setor de alguém
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'credores' }, ev => {
+      if (ev.eventType === 'DELETE') credores.delete(ev.old.id); else credores.set(ev.new.id, ev.new);
+      atualizarListaCredores();
     })
     .subscribe(st => { $('hInfo').innerHTML = `<span class="ponto ${st === 'SUBSCRIBED' ? '' : 'off'}"></span>${st === 'SUBSCRIBED' ? 'ao vivo' : 'reconectando'}`; });
 }
@@ -404,11 +415,12 @@ function renderLista() {
   document.body.classList.toggle('combarra', !!sel.length && abaAtual === 'lista'); // o aviso sobe para não cobrir a barra
   $('barraInfo').innerHTML = `<b>${sel.length}</b> selecionado${sel.length > 1 ? 's' : ''} · ${fmt(r2(sel.reduce((s, c) => s + montante(c), 0)))}`;
 }
-function render() { if (!usuario) return; idxDup = null; renderProcessos(); renderLista(); }
+function render() { if (!usuario) return; idxDup = null; renderProcessos(); renderLista(); if (abaAtual === 'ajustes') renderCredores(); }
 
 /* ===================== Renderização: Ajustes ===================== */
 function renderAjustes() {
   if (!usuario) return;
+  renderCredores();
   const perf = meuPerfil();
   $('aEmail').textContent = `${usuario.email || ''} · ${perf.setor ? SETORES[perf.setor] : 'sem setor'}${perf.admin ? ' · administrador' : ''}`;
   if (document.activeElement !== $('aNome')) $('aNome').value = perf.nome || '';
@@ -426,6 +438,71 @@ function renderAjustes() {
     <label><input type="checkbox" data-padm="${p.id}" ${p.admin ? 'checked' : ''}> admin</label>
     ${pe.length ? `<span class="pend-txt">${pe.join(' ')}</span>` : ''}
   </div>`; }).join('');
+}
+
+/* ===================== Credores (nomes padronizados) ===================== */
+// Mesma regra da leitura no servidor: igual = mesmo nome sem acentos, LTDA/ME/EPP/EIRELI/S.A., espaços e pontuação.
+function distancia(a, b) {
+  let ant = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const atual = [i];
+    for (let j = 1; j <= b.length; j++) atual[j] = Math.min(ant[j] + 1, atual[j - 1] + 1, ant[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    ant = atual;
+  }
+  return ant[b.length];
+}
+// Nome cadastrado com a mesma grafia "limpa" (ou null)
+function credorCadastrado(nome) {
+  const n = norm(nome); if (!n) return null;
+  for (const c of credores.values()) if (norm(c.nome) === n) return c.nome;
+  return null;
+}
+// Nome cadastrado parecido, que pode ser o mesmo credor escrito diferente (ou null)
+function credorParecido(nome) {
+  const n = norm(nome); if (n.length < 4) return null;
+  let melhor = null, nota = 0;
+  for (const c of credores.values()) {
+    const m = norm(c.nome); if (!m) continue;
+    const r = 1 - distancia(m, n) / Math.max(m.length, n.length);
+    if (r > nota) { nota = r; melhor = c.nome; }
+  }
+  return nota >= 0.75 ? melhor : null;
+}
+function atualizarListaCredores() {
+  $('listaCredores').innerHTML = [...credores.values()].map(c => `<option value="${esc(c.nome)}">`).join('');
+  if (editId) dicaCredor();
+  if (abaAtual === 'ajustes') renderCredores();
+}
+// Abaixo do campo Credor: avisa se o nome já existe escrito de outro jeito, ou se é parecido com um cadastrado
+function dicaCredor() {
+  const box = $('edCredorDica'), v = $('e_credor').value.trim();
+  if (!v || v === 'Diárias' || $('e_credor').disabled || !credores.size) { box.hidden = true; return; }
+  const cad = credorCadastrado(v);
+  if (cad) {
+    box.hidden = cad === v;
+    box.innerHTML = `Cadastrado como <b>${esc(cad)}</b>: será salvo assim.`;
+    return;
+  }
+  const p = credorParecido(v);
+  box.innerHTML = p ? `Parecido com <b>${esc(p)}</b>, já cadastrado. <button type="button" class="link" data-usar="${esc(p)}">Usar este nome</button>`
+    : 'Credor novo: entra na lista de credores ao salvar.';
+  box.hidden = false;
+}
+// Ajustes → Credores cadastrados
+function renderCredores() {
+  if (!usuario) return;
+  const q = norm($('cBusca').value), adm = souAdmin();
+  const uso = new Map();
+  for (const p of processos.values()) { const k = norm(p.credor); if (k) uso.set(k, (uso.get(k) || 0) + 1); }
+  const lista = [...credores.values()].filter(c => !q || norm(c.nome).includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  $('cTotal').textContent = `${credores.size} nome${credores.size === 1 ? '' : 's'}`;
+  $('cLista').innerHTML = lista.slice(0, 60).map(c => {
+    const n = uso.get(norm(c.nome)) || 0;
+    return `<div class="credor"><div class="c"><b>${esc(c.nome)}</b><br><span class="muted">${n} processo${n === 1 ? '' : 's'}</span></div>
+      ${adm ? `<button class="btn sec peq" data-cren="${c.id}">Renomear</button><button class="btn per peq" data-cdel="${c.id}" aria-label="Remover ${esc(c.nome)} da lista">Remover</button>` : ''}</div>`;
+  }).join('') +
+    (lista.length > 60 ? `<p class="muted">Mostrando 60 de ${lista.length}. Use a busca.</p>` : '') +
+    (!lista.length ? `<p class="muted">${credores.size ? 'Nenhum credor com esse nome.' : 'Nenhum credor cadastrado ainda.'}</p>` : '');
 }
 
 /* ===================== Imagens ===================== */
@@ -606,7 +683,7 @@ function preencherCampos(c) {
   $('e_mes').value = c.mes || ''; $('e_referente').value = c.referente === 'N/D' ? '' : (c.referente || '');
   $('e_nota').value = c.nota || '';
   $('e_data_recebimento').value = c.data_recebimento || '';
-  atualizarRotulos(); previaChecagem(); avisoReceb();
+  atualizarRotulos(); previaChecagem(); avisoReceb(); dicaCredor();
 }
 // Data de recebimento: vem do carimbo da capa; sem carimbo, quem lança preenche à mão (obrigatória no lançamento).
 const exigeReceb = c => !!c && ['montagem', 'correcao'].includes(c.status);
@@ -674,13 +751,17 @@ async function salvarEditor() {
   const id = editId; if (!id) return;
   const campos = { ...camposDoForm(), duvida: '', duvida_campos: [] };
   const c = processos.get(id);
+  // Mesmo credor já cadastrado com outra grafia (acento, LTDA, espaços): salva com o nome cadastrado
+  const cad = campos.credor !== 'Diárias' && credorCadastrado(campos.credor);
+  const padronizou = !!cad && cad !== campos.credor;
+  if (padronizou) campos.credor = cad;
   if (exigeReceb(c) && !campos.data_recebimento) {
     $('edRecebAviso').hidden = false; $('edRecebAviso').textContent = 'Informe a data de recebimento para salvar.';
     $('e_data_recebimento').focus(); return;
   }
   if (c && c.leitura !== 'ok') { campos.leitura = 'ok'; campos.leitura_erro = ''; } // erro ou leitura travada: preenchido à mão
   $('edSalvar').disabled = true;
-  try { await atualizar(id, campos); editNovo = false; await fecharEditor(false); toast('Salvo.'); }
+  try { await atualizar(id, campos); editNovo = false; await fecharEditor(false); toast(padronizou ? `Salvo com o nome cadastrado: ${cad}.` : 'Salvo.'); }
   catch (e) { toast('Erro ao salvar: ' + msgErro(e)); }
   finally { $('edSalvar').disabled = false; }
 }
@@ -954,6 +1035,7 @@ $('sheet').addEventListener('click', e => {
   if (e.target === $('sheet')) { fecharEditor(true); return; }
   const m = e.target.closest('[data-mv]'); if (m) { abrirMover(m.dataset.mv, m.dataset.para); return; }
   const d = e.target.closest('[data-desf]'); if (d) { desfazer(d.dataset.desf); return; }
+  const u = e.target.closest('[data-usar]'); if (u) { $('e_credor').value = u.dataset.usar; atualizarRotulos(); dicaCredor(); return; }
   const r = e.target.closest('[data-rec]'); if (r && editId) { recolher(editId, r.dataset.rec, r.dataset.marcar === '1'); }
 });
 $('edSalvar').onclick = salvarEditor;
@@ -963,7 +1045,24 @@ $('edReler').onclick = async () => {
   try { await atualizar(id, { leitura: 'lendo', leitura_erro: '' }); await pedirLeitura(id); } catch (e) { toast('Erro: ' + msgErro(e)); }
 };
 ['e_valor', 'e_iss_valor', 'e_irrf_valor', 'e_valor_liquido'].forEach(i => $(i).oninput = previaChecagem);
-$('e_credor').oninput = atualizarRotulos;
+$('e_credor').oninput = () => { atualizarRotulos(); dicaCredor(); };
+$('cBusca').oninput = renderCredores;
+$('cLista').addEventListener('click', async e => {
+  const b = e.target.closest('[data-cren], [data-cdel]'); if (!b) return;
+  const c = credores.get(Number(b.dataset.cren || b.dataset.cdel)); if (!c) return;
+  try {
+    if (b.dataset.cren) {
+      const novo = prompt(`Nome correto do credor:\n(os processos com "${c.nome}" também são corrigidos; se o nome já existir na lista, os dois viram um só)`, c.nome);
+      if (novo == null || !novo.trim() || novo.trim() === c.nome) return;
+      await chamar('renomear_credor', { p_id: c.id, p_nome: novo.trim() });
+      await carregarTudo(); toast('Credor renomeado.');
+    } else {
+      if (!confirm(`Remover "${c.nome}" da lista de credores?\nOs processos continuam com o nome como está.`)) return;
+      await chamar('excluir_credor', { p_id: c.id });
+      credores.delete(c.id); atualizarListaCredores(); toast('Removido da lista.');
+    }
+  } catch (er) { toast(msgErro(er), 4000); }
+});
 $('e_data_recebimento').oninput = avisoReceb;
 
 $('mvX').onclick = fecharMover;

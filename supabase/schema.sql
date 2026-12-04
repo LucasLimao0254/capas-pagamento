@@ -428,6 +428,20 @@ begin
     update credores set nome = n, nome_norm = norm_credor(n) where id = p_id;
   end if;
   update processos set credor = n where credor <> 'Diárias' and norm_credor(credor) = velho.nome_norm and credor <> n;
+  update mensais set credor = n where norm_credor(credor) = velho.nome_norm and credor <> n;
+end $$;
+
+-- Cadastrar um credor à mão (Compras e administrador). Se já existir com outra grafia, devolve o que já existe.
+create or replace function public.criar_credor(p_nome text) returns public.credores
+language plpgsql security definer set search_path = public as $$
+declare n text := btrim(regexp_replace(coalesce(p_nome, ''), '\s+', ' ', 'g')); c credores;
+begin
+  if auth.uid() is null or not (sou_admin() or meu_setor() = 'compras') then raise exception 'Só o Compras e o administrador cadastram credores.'; end if;
+  if norm_credor(n) = '' or n = 'Diárias' then raise exception 'Informe um nome válido.'; end if;
+  select * into c from credores where nome_norm = norm_credor(n);
+  if c.id is not null then return c; end if;
+  insert into credores (nome, nome_norm) values (n, norm_credor(n)) returning * into c;
+  return c;
 end $$;
 
 -- Remover um nome errado da lista (os processos não mudam)
@@ -443,8 +457,8 @@ grant select on public.credores to authenticated;
 do $$ begin
   grant all on public.credores to service_role;
 exception when undefined_object then null; end $$;
-revoke execute on function public.renomear_credor(bigint, text), public.excluir_credor(bigint) from public, anon;
-grant execute on function public.norm_credor(text), public.renomear_credor(bigint, text), public.excluir_credor(bigint) to authenticated;
+revoke execute on function public.renomear_credor(bigint, text), public.excluir_credor(bigint), public.criar_credor(text) from public, anon;
+grant execute on function public.norm_credor(text), public.renomear_credor(bigint, text), public.excluir_credor(bigint), public.criar_credor(text) to authenticated;
 alter table public.credores enable row level security;
 drop policy if exists "logados leem" on public.credores;
 create policy "logados leem" on public.credores for select to authenticated using (true);

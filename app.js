@@ -491,6 +491,7 @@ function atualizarListaCredores() {
   $('listaCredores').innerHTML = [...credores.values()].map(c => `<option value="${esc(c.nome)}">`).join('');
   if (editId) dicaCredor();
   if (abaAtual === 'ajustes') renderCredores();
+  renderSeletorCredor();
 }
 // Abaixo do campo Credor: avisa se o nome já existe escrito de outro jeito, ou se é parecido com um cadastrado
 function dicaCredor() {
@@ -522,6 +523,52 @@ function renderCredores() {
   }).join('') +
     (lista.length > 60 ? `<p class="muted">Mostrando 60 de ${lista.length}. Use a busca.</p>` : '') +
     (!lista.length ? `<p class="muted">${credores.size ? 'Nenhum credor com esse nome.' : 'Nenhum credor cadastrado ainda.'}</p>` : '');
+}
+
+/* ===================== Seletor de credores (escolher, cadastrar, renomear, excluir) ===================== */
+// Lista cadastrada numa janela com busca. Compras e administrador cadastram; só o administrador renomeia e exclui (mesma regra do banco).
+let csAoEscolher = null, csAtual = '';
+function abrirSeletorCredor(atual, aoEscolher) {
+  csAoEscolher = aoEscolher; csAtual = atual || '';
+  $('csBusca').value = ''; $('csErro').textContent = '';
+  $('credSel').classList.add('on'); renderSeletorCredor();
+  $('csLista').scrollTop = 0;
+  if (pc) setTimeout(() => $('csBusca').focus(), 50); // no iPhone não abre o teclado sozinho
+}
+function fecharSeletorCredor() { csAoEscolher = null; $('credSel').classList.remove('on'); }
+function renderSeletorCredor() {
+  if (!csAoEscolher) return;
+  const txt = $('csBusca').value.trim().replace(/\s+/g, ' '), q = norm(txt), adm = souAdmin();
+  const uso = new Map();
+  for (const p of processos.values()) { const k = norm(p.credor); if (k) uso.set(k, (uso.get(k) || 0) + 1); }
+  const lista = [...credores.values()].filter(c => !q || norm(c.nome).includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const existe = !!q && [...credores.values()].some(c => norm(c.nome) === q);
+  $('csNovo').innerHTML = txt && q && !existe && podeLancar() ? `<button class="btn" data-csnovo>＋ Cadastrar "${esc(txt)}"</button>` : '';
+  $('csLista').innerHTML = lista.slice(0, 100).map(c => {
+    const n = uso.get(norm(c.nome)) || 0;
+    return `<div class="cs-item${csAtual && norm(c.nome) === norm(csAtual) ? ' on' : ''}">
+      <button class="cs-nome" data-csesc="${c.id}"><b>${esc(c.nome)}</b><span class="muted">${n} processo${n === 1 ? '' : 's'}</span></button>
+      ${adm ? `<button class="btn sec peq" data-csren="${c.id}" aria-label="Renomear ${esc(c.nome)}">Editar</button><button class="btn per peq" data-csdel="${c.id}" aria-label="Excluir ${esc(c.nome)}">Excluir</button>` : ''}
+    </div>`;
+  }).join('') +
+    (lista.length > 100 ? `<p class="muted">Mostrando 100 de ${lista.length}. Use a busca.</p>` : '') +
+    (!lista.length ? `<p class="muted">${credores.size ? 'Nenhum credor com esse nome.' : 'Nenhum credor cadastrado ainda.'}${txt && !podeLancar() ? ' Só o Compras e o administrador cadastram credores.' : ''}</p>` : '');
+}
+function escolherCredor(nome) { const f = csAoEscolher; fecharSeletorCredor(); if (f) f(nome); }
+async function cadastrarCredor() {
+  const txt = $('csBusca').value.trim().replace(/\s+/g, ' ');
+  const { data, error } = await sb.rpc('criar_credor', { p_nome: txt });
+  if (error) { $('csErro').textContent = msgErro(error); return; }
+  credores.set(data.id, data); atualizarListaCredores();
+  toast(data.nome === txt ? 'Credor cadastrado.' : `Já estava cadastrado como ${data.nome}.`, 3500);
+  escolherCredor(data.nome);
+}
+// Credor do formulário de mensalidade
+function definirCredorForm(nome) {
+  $('f_credor').value = nome || '';
+  $('f_credorTxt').textContent = nome || 'Escolher credor…';
+  $('f_credorBtn').classList.toggle('vazio', !nome);
+  sugerirContratos();
 }
 
 /* ===================== Mensalidades (processos que chegam todo mês) ===================== */
@@ -631,7 +678,6 @@ function abrirFormMensal(id) {
   const m = id == null ? null : mensais.get(id);
   mFormId = m ? m.id : null; mVinc = null;
   $('mFormTit').textContent = m ? 'Editar mensalidade' : 'Nova mensalidade';
-  $('f_credor').value = m ? m.credor : '';
   $('f_contrato').value = m ? m.contrato : '';
   $('f_desc').value = m ? m.descricao : '';
   $('f_valor').value = m ? fmtIn(m.valor) : '';
@@ -639,9 +685,9 @@ function abrirFormMensal(id) {
   $('f_inicio').value = m ? mesDe(m.inicio) : mesAtual();
   $('f_fim').value = m && m.fim ? mesDe(m.fim) : '';
   $('mExcluir').hidden = !m; $('mErro').textContent = '';
-  sugerirContratos(); renderMensais();
+  definirCredorForm(m ? m.credor : ''); renderMensais();
   $('mForm').scrollIntoView({ block: 'start', behavior: 'smooth' });
-  if (!m) $('f_credor').focus();
+  if (!m) abrirSeletorCredor('', definirCredorForm); // nova: já começa escolhendo o credor
 }
 // Contratos já vistos nos processos desse credor, como sugestão no campo Contrato
 function sugerirContratos() {
@@ -655,7 +701,7 @@ async function salvarMensal() {
     credor: $('f_credor').value.trim().replace(/\s+/g, ' '), contrato: $('f_contrato').value.trim(), descricao: $('f_desc').value.trim(),
     valor: parseNum($('f_valor').value), dia: Number($('f_dia').value), inicio: $('f_inicio').value.trim(), fim: $('f_fim').value.trim(),
   };
-  const erro = !d.credor ? 'Informe o credor.' : !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31.'
+  const erro = !d.credor ? 'Escolha o credor.' : !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31.'
     : !mesOk(d.inicio) ? 'Informe o primeiro mês (aaaa-mm).' : d.fim && !mesOk(d.fim) ? 'Último mês no formato aaaa-mm, ou em branco.'
     : d.fim && d.fim < d.inicio ? 'O último mês não pode ser antes do primeiro.' : '';
   if (erro) { $('mErro').textContent = erro; return; }
@@ -1239,7 +1285,6 @@ $('bNovaMensal').onclick = () => abrirFormMensal(null);
 $('mCancelar').onclick = () => { mFormId = undefined; renderMensais(); };
 $('mSalvar').onclick = salvarMensal;
 $('mExcluir').onclick = excluirMensal;
-$('f_credor').oninput = sugerirContratos;
 $('mResumo').addEventListener('click', e => { const a = e.target.closest('[data-mes]'); if (a) { e.preventDefault(); mMes = a.dataset.mes; mVinc = null; renderMensais(); } });
 $('mLista').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1254,6 +1299,37 @@ $('mLista').addEventListener('click', async e => {
       await gravarMes(id, { dispensada: true, processo_id: null, motivo: motivo.trim() }); toast('Dispensada neste mês.');
     } else if (b.dataset.mdesv) { await apagarMes(id); toast('Desfeito.'); }
   } catch (er) { toast(msgErro(er), 4000); }
+});
+// Seletor de credores
+$('f_credorBtn').onclick = () => abrirSeletorCredor($('f_credor').value, definirCredorForm);
+$('csX').onclick = fecharSeletorCredor;
+$('credSel').addEventListener('click', e => { if (e.target === $('credSel')) fecharSeletorCredor(); });
+$('csBusca').oninput = () => { $('csErro').textContent = ''; renderSeletorCredor(); };
+$('csBusca').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const novo = $('csNovo').querySelector('[data-csnovo]'), itens = $('csLista').querySelectorAll('[data-csesc]');
+  if (itens.length === 1) itens[0].click(); else if (novo && !itens.length) novo.click();
+});
+$('csNovo').addEventListener('click', e => { if (e.target.closest('[data-csnovo]')) cadastrarCredor(); });
+$('csLista').addEventListener('click', async e => {
+  const b = e.target.closest('[data-csesc], [data-csren], [data-csdel]'); if (!b) return;
+  const c = credores.get(Number(b.dataset.csesc || b.dataset.csren || b.dataset.csdel)); if (!c) return;
+  if (b.dataset.csesc) { escolherCredor(c.nome); return; }
+  try {
+    if (b.dataset.csren) {
+      const novo = prompt(`Nome correto do credor:\n(os processos e mensalidades com "${c.nome}" também são corrigidos; se o nome já existir na lista, os dois viram um só)`, c.nome);
+      if (novo == null || !novo.trim() || novo.trim() === c.nome) return;
+      await chamar('renomear_credor', { p_id: c.id, p_nome: novo.trim() });
+      if (csAtual && norm(csAtual) === norm(c.nome)) csAtual = novo.trim();
+      if (norm($('f_credor').value) === norm(c.nome)) definirCredorForm(novo.trim().replace(/\s+/g, ' '));
+      await carregarTudo(); renderSeletorCredor(); toast('Credor renomeado.');
+    } else {
+      if (!confirm(`Excluir "${c.nome}" da lista de credores?\nOs processos e mensalidades continuam com o nome como está.`)) return;
+      await chamar('excluir_credor', { p_id: c.id });
+      credores.delete(c.id); atualizarListaCredores(); toast('Removido da lista.');
+    }
+  } catch (er) { $('csErro').textContent = msgErro(er); }
 });
 $('mLista').addEventListener('change', async e => {
   const s = e.target.closest('[data-mvsel]'); if (!s || !s.value) return;
@@ -1332,6 +1408,7 @@ mqPC.addEventListener('change', ev => { pc = ev.matches; posicionarFoto(); atual
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if ($('edFoto').classList.contains('zoom')) { $('edFoto').classList.remove('zoom'); return; }
+    if (csAoEscolher) { fecharSeletorCredor(); return; }
     if (mv) { fecharMover(); return; }
     if (editId) { fecharEditor(true); return; }
   }

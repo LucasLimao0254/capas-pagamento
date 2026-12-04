@@ -182,6 +182,27 @@ nav .marca{display:none}
 .mgrade input{width:100%}
 nav button{position:relative}
 .badge{position:absolute;top:3px;left:calc(50% + 6px);min-width:18px;padding:0 5px;border-radius:9px;background:#C25C63;color:#fff;font-size:11px;line-height:18px;font-weight:600;text-align:center}
+/* Seletor de credores */
+.campo-sel{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--ctl);border-radius:8px;padding:10px 12px;background:var(--card);min-height:44px;text-align:left;cursor:pointer}
+.campo-sel span{min-width:0;overflow-wrap:anywhere}
+.campo-sel.vazio span{color:var(--mut)}
+.campo-sel svg{width:18px;height:18px;flex:none;stroke:var(--mut);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.dica-campo{font-size:12.5px;color:var(--mut);margin-top:4px}
+#csNovo .btn{width:100%;margin-top:10px}
+#csLista{margin-top:6px}
+.cs-item{display:flex;gap:6px;align-items:center;border-top:1px solid var(--lin);padding:2px 0}
+.cs-item:first-child{border-top:0}
+.cs-nome{flex:1;min-width:0;border:0;background:none;text-align:left;padding:10px 4px;display:flex;flex-direction:column;gap:2px;min-height:48px;cursor:pointer;overflow-wrap:anywhere}
+.cs-nome b{font-weight:500}
+.cs-nome span{font-size:12.5px}
+.cs-item.on .cs-nome b{color:var(--acc-txt)}
+.cs-item.on .cs-nome b::after{content:" ✓"}
+.cs-item .btn{flex:none}
+/* Campos de mês no iPhone: sem isso o Safari ignora a largura e o campo sai da coluna */
+.mgrade>div{min-width:0}
+@media (max-width:599px){.mgrade .mes{grid-column:1/-1}}
+input[type=month]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;text-align:left}
+input[type=month]::-webkit-date-and-time-value{text-align:left}
 /* Credores cadastrados */
 .credor{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--lin)}
 .credor:first-child{border-top:0}
@@ -273,7 +294,8 @@ code{color:var(--acc-claro)}
   .ed-lado .foto{width:auto;max-width:100%;max-height:calc(100vh - 64px);object-fit:contain;margin:0}
   .ed-lado .foto.zoom{width:100%;max-height:none}
   .sheet h2 button{cursor:pointer}
-  #mover{align-items:center;justify-content:center}
+  #mover,#credSel{align-items:center;justify-content:center}
+  #credSel>div{max-width:560px;border-radius:12px;padding:18px 22px 22px;max-height:80vh}
   #mover>div{max-width:520px;border-radius:12px;padding:18px 22px 22px}
   /* Relatório em duas colunas */
   #lLista{columns:2;column-gap:16px}
@@ -367,19 +389,22 @@ code{color:var(--acc-claro)}
     </div>
     <div class="card" id="mForm" hidden>
       <b id="mFormTit">Nova mensalidade</b>
-      <label for="f_credor">Credor</label>
-      <input type="text" id="f_credor" list="listaCredores" autocomplete="off">
-      <label for="f_contrato">Nº do contrato (como aparece no Referente da capa; em branco = qualquer processo do credor)</label>
-      <input type="text" id="f_contrato" list="listaContratos" autocomplete="off" placeholder="ex.: 050/2023-FMUS">
+      <label for="f_credorBtn">Credor</label>
+      <button type="button" class="campo-sel vazio" id="f_credorBtn" aria-haspopup="dialog"><span id="f_credorTxt">Escolher credor…</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+      <input type="hidden" id="f_credor">
+      <label for="f_contrato">Nº do contrato</label>
+      <input type="text" id="f_contrato" list="listaContratos" autocomplete="off" placeholder="ex.: 050/2023-FMUS" aria-describedby="f_contratoDica">
       <datalist id="listaContratos"></datalist>
+      <div class="dica-campo" id="f_contratoDica">Como aparece no Referente da capa. Em branco = qualquer processo do credor.</div>
       <label for="f_desc">Descrição (opcional)</label>
       <input type="text" id="f_desc" placeholder="ex.: locação de veículos">
       <div class="mgrade">
         <div><label for="f_valor">Valor esperado (opcional)</label><input type="text" id="f_valor" inputmode="decimal" placeholder="0,00"></div>
         <div><label for="f_dia">Chega até o dia</label><input type="number" id="f_dia" min="1" max="31" inputmode="numeric"></div>
-        <div><label for="f_inicio">Primeiro mês</label><input type="month" id="f_inicio" placeholder="aaaa-mm"></div>
-        <div><label for="f_fim">Último mês (em branco = sem fim)</label><input type="month" id="f_fim" placeholder="aaaa-mm"></div>
+        <div class="mes"><label for="f_inicio">Primeiro mês</label><input type="month" id="f_inicio" placeholder="aaaa-mm"></div>
+        <div class="mes"><label for="f_fim">Último mês</label><input type="month" id="f_fim" placeholder="aaaa-mm" aria-describedby="f_fimDica"></div>
       </div>
+      <div class="dica-campo" id="f_fimDica">Último mês em branco = sem data para acabar.</div>
       <div class="aviso" id="mErro" role="alert"></div>
       <div class="row">
         <button class="btn" id="mSalvar">Salvar</button>
@@ -524,6 +549,13 @@ code{color:var(--acc-claro)}
   <label id="mvLblObs" for="mvObs">Observação (opcional)</label><textarea id="mvObs" rows="3"></textarea>
   <div id="mvErro" class="aviso"></div>
   <div class="row" style="margin-top:12px"><button class="btn" id="mvOk">Confirmar</button></div>
+</div></div>
+<div class="sheet" id="credSel" style="z-index:26" role="dialog" aria-modal="true" aria-labelledby="csTit"><div>
+  <h2><span id="csTit">Escolher credor</span><button id="csX" aria-label="Fechar">×</button></h2>
+  <input type="search" id="csBusca" placeholder="Buscar ou digitar um nome novo…" aria-label="Buscar credor" autocomplete="off">
+  <div id="csNovo"></div>
+  <div id="csErro" class="aviso" role="alert"></div>
+  <div id="csLista"></div>
 </div></div>
 <div id="toast" role="status"></div>
 <div id="solte" hidden><div>Solte as fotos para lançar as capas<small>Para Diárias, marque "Lançar como Diárias" antes de soltar.</small></div></div>

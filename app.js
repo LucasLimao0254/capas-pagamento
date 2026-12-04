@@ -318,7 +318,7 @@ function renderProcessos() {
       depois = `<div class="d">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}${c.data_recebimento ? ' · recebido em ' + dataDia(c.data_recebimento) : ''}</div>
         <div class="d">Líq. ${fmt(c.valor_liquido)} · ISS ${c.iss_valor != null ? `<b>${fmt(c.iss_valor)}</b>` : '-'} · IRRF ${c.irrf_valor != null ? `<b>${fmt(c.irrf_valor)}</b>` : '-'}${c.pago_em ? ` · pago em ${dataDia(c.pago_em)}` : ''}</div>
         ${c.nota ? `<div class="d">📝 ${esc(c.nota)}</div>` : ''}
-        ${avisosHtml(c, true)}`;
+        ${avisosHtml(c, true)}${perguntaMensal(c) ? pmensalHtml(c) : ''}`;
     }
     return `<div class="proc${parado(c) ? ' parado' : ''}" data-id="${c.id}">
       <div class="topo"><div class="c">${corpo}</div>${podeExcluir(c) ? BTN_DEL(c.id) : ''}</div>
@@ -349,6 +349,7 @@ function tabelaHtml(lista) {
     : `<th${k === 'valor' ? ' class="num"' : ''} aria-sort="${ordem.col === k ? (ordem.asc ? 'ascending' : 'descending') : 'none'}"><button data-ord="${k}">${t}${ordem.col === k ? (ordem.asc ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
   return `<table class="tproc"><thead><tr>${cab}</tr></thead><tbody>${lista.map(linhaHtml).join('')}</tbody></table>`;
 }
+const pmensalHtml = c => `<div class="pmensal"><span>É mensal (chega todo mês)?</span><button class="btn sec peq" data-msim="${c.id}">Sim</button><button class="btn sec peq" data-mnao="${c.id}">Não</button></div>`;
 function linhaHtml(c) {
   const e = etInfo(c.status);
   let cred, valor = '<span class="mut">—</span>';
@@ -358,7 +359,7 @@ function linhaHtml(c) {
   else {
     cred = `<div class="t1">${esc(c.credor || '(sem credor)')}</div>
       <div class="sub">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}</div>
-      ${c.nota ? `<div class="sub">📝 ${esc(c.nota)}</div>` : ''}${avisosHtml(c, false)}`;
+      ${c.nota ? `<div class="sub">📝 ${esc(c.nota)}</div>` : ''}${avisosHtml(c, false)}${perguntaMensal(c) ? pmensalHtml(c) : ''}`;
     valor = `<div class="t1">${fmt(montante(c))}</div><div class="sub">Líq. ${fmt(c.valor_liquido)}</div>` +
       (c.iss_valor != null ? `<div class="sub">ISS <b>${fmt(c.iss_valor)}</b></div>` : '') +
       (c.irrf_valor != null ? `<div class="sub">IRRF <b>${fmt(c.irrf_valor)}</b></div>` : '') +
@@ -635,6 +636,7 @@ function renderMensais() {
   for (let i = 1; i <= 12; i++) { const mm = somaMes(mesAtual(), -i), n = faltasNoMes(mm, v); if (n && mm !== mMes) faltas.push(`<a href="#" data-mes="${mm}">${nomeMes(mm)} (${n})</a>`); }
   $('mResumo').innerHTML = (partes.length ? `<div class="mcont">${partes.join('')}</div>` : '') +
     (faltas.length ? `<div class="mfaltas">Não chegaram em meses anteriores: ${faltas.join(', ')}</div>` : '');
+  if (editId) renderEdMensal(); // mensalidade criada/alterada: atualiza o quadro do editor aberto
   $('mLista').innerHTML = itens.length ? itens.map(itemMensal).join('')
     : `<div class="vazio">${mensais.size ? 'Nenhuma mensalidade neste mês.' : 'Nenhuma mensalidade cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>＋ Nova mensalidade</b> para cadastrar um credor que manda processo todo mês.` : '')}</div>`;
 }
@@ -733,6 +735,69 @@ async function apagarMes(id) {
   const { error } = await sb.from('mensais_meses').delete().eq('mensal_id', id).eq('mes', mMes + '-01');
   if (error) throw error;
   mensaisMeses.delete(chaveMes(id, mMes)); render();
+}
+
+/* ===================== "É mensal?" ao lançar ===================== */
+// Processo novo (Montagem) de um credor/contrato que ainda não é mensalidade: pergunta uma vez se chega todo mês.
+// "Não" fica guardado neste aparelho; "Sim" cadastra a mensalidade já com os dados do processo.
+let naoMensal = new Set(ls.get('naoMensal', []));
+let edMensalAberto = false; // editor: formulário curto da mensalidade aberto
+const mensalDoProc = p => [...mensais.values()].find(m => mesmoCredor(m, p) && contratoBate(p.referente, m.contrato)) || null;
+// Nº do contrato dentro do Referente ("Contrato Nº 011/2026-SEMED" → "011/2026-SEMED"); sem número de contrato, fica em branco
+const contratoDe = ref => (String(ref || '').match(/\d+\s*\/\s*\d{2,4}(?:\s*-\s*[A-Za-zÀ-ú]+)?/) || [''])[0].replace(/\s+/g, '');
+const perguntaMensal = p => podeMensais() && p.status === 'montagem' && p.leitura === 'ok' && !p.diarias && p.credor !== 'Diárias'
+  && !!norm(p.credor) && !naoMensal.has(p.id) && !vinculados().has(p.id) && !mensalDoProc(p);
+function marcarNaoMensal(id) {
+  naoMensal.add(id); ls.set('naoMensal', [...naoMensal].slice(-500));
+}
+// Processo como está no editor (o que foi digitado vale mais que o salvo)
+function procDoEditor() {
+  const c = editId && processos.get(editId); if (!c) return null;
+  return { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', diarias: $('e_credor').value.trim() === 'Diárias' };
+}
+function renderEdMensal() {
+  const box = $('edMensal'), p = procDoEditor();
+  if (!p) { box.innerHTML = ''; return; }
+  const m = p.leitura === 'ok' && !p.diarias ? mensalDoProc(p) : null;
+  if (m) {
+    box.innerHTML = `<div class="ed-mensal ok"><span class="mst chegou">Mensal</span> ${esc(m.credor)}${m.contrato ? ' · contrato ' + esc(m.contrato) : ''} · chega até o dia ${m.dia}</div>`;
+    return;
+  }
+  if (!perguntaMensal(p)) { box.innerHTML = ''; edMensalAberto = false; return; }
+  if (!edMensalAberto) {
+    box.innerHTML = `<div class="ed-mensal"><div>Este processo é <b>mensal</b> (chega todo mês)?</div>
+      <div class="row"><button class="btn sec peq" data-edmsim>Sim</button><button class="btn sec peq" data-edmnao>Não</button></div></div>`;
+    return;
+  }
+  if (box.querySelector('#em_dia')) return; // já aberto: não apaga o que está sendo digitado
+  const base = p.data_recebimento || hojeISO();
+  box.innerHTML = `<div class="ed-mensal"><b>Nova mensalidade</b>
+    <div class="muted">${esc(credorCadastrado(p.credor) || p.credor)}, a partir de ${esc(nomeMes(mesLocal(p.criado_em)))}.</div>
+    <label for="em_contrato">Nº do contrato</label>
+    <input type="text" id="em_contrato" value="${esc(contratoDe(p.referente))}" placeholder="em branco = qualquer processo do credor" autocomplete="off">
+    <div class="mgrade">
+      <div><label for="em_dia">Chega até o dia</label><input type="number" id="em_dia" min="1" max="31" inputmode="numeric" value="${Number(base.slice(8, 10)) || 10}"></div>
+      <div><label for="em_valor">Valor esperado</label><input type="text" id="em_valor" inputmode="decimal" value="${p.valor != null ? fmtIn(montante(p)) : ''}" placeholder="opcional"></div>
+    </div>
+    <div class="aviso" id="em_erro"></div>
+    <div class="row"><button class="btn peq" data-edmok>Cadastrar mensalidade</button><button class="btn sec peq" data-edmcanc>Cancelar</button></div></div>`;
+}
+async function cadastrarMensalDoEditor() {
+  const p = procDoEditor(); if (!p) return;
+  const dia = Number($('em_dia').value);
+  if (!(Number.isInteger(dia) && dia >= 1 && dia <= 31)) { $('em_erro').textContent = 'O dia vai de 1 a 31.'; return; }
+  const mes = mesLocal(p.criado_em);
+  const d = { credor: credorCadastrado(p.credor) || p.credor, contrato: $('em_contrato').value.trim(), descricao: '', valor: parseNum($('em_valor').value), dia, inicio: mes + '-01', fim: null };
+  const { data, error } = await sb.from('mensais').insert(d).select();
+  if (error || !data.length) { $('em_erro').textContent = error ? msgErro(error) : 'Só o Compras e o administrador cadastram mensalidades.'; return; }
+  const m = normMensal(data[0]); mensais.set(m.id, m);
+  // contrato escrito diferente do Referente: este processo conta assim mesmo para o mês dele
+  if (!contratoBate(p.referente, m.contrato)) {
+    const r = await sb.from('mensais_meses').upsert({ mensal_id: m.id, mes: mes + '-01', processo_id: p.id, dispensada: false, motivo: '' }).select();
+    if (!r.error && r.data.length) mensaisMeses.set(chaveMes(m.id, mes), r.data[0]);
+  }
+  edMensalAberto = false; render(); renderEdMensal();
+  toast('Mensalidade cadastrada. Veja na aba Mensais.', 3500);
 }
 
 /* ===================== Imagens ===================== */
@@ -893,7 +958,7 @@ let editId = null, editNovo = false, editEtapa = null;
 const CAMPOS_FORM = ['e_credor', 'e_empenho', 'e_data_recebimento', 'e_valor', 'e_valor_liquido', 'e_iss_valor', 'e_irrf_valor', 'e_mes', 'e_referente', 'e_nota'];
 async function abrirEditor(id) {
   const c = processos.get(id); if (!c || lendoDeVerdade(c)) return;
-  editId = id; editEtapa = c.status;
+  editId = id; editEtapa = c.status; edMensalAberto = false;
   $('edTit').textContent = editNovo ? 'Novo processo' : (c.credor || 'Processo');
   $('edErro').textContent = c.leitura === 'erro' ? 'Leitura falhou: ' + c.leitura_erro
     : travada(c) ? 'A leitura desta capa não terminou. Toque em "Ler de novo" ou preencha os campos e salve.' : '';
@@ -939,6 +1004,7 @@ function aplicarEstadoEditor(c) {
     return `<div class="ret"><span>${k.toUpperCase()} ${fmt(c[k + '_valor'])}: ${quando ? `recolhido em ${dataDia(quando)}` : (c.pago_em ? '<b style="color:var(--warn)">a recolher</b>' : 'aguardando pagamento')}</span>${btn}</div>`;
   });
   $('edRet').innerHTML = linhasRet.length ? `<label>Retenções</label>${linhasRet.join('')}` : '';
+  renderEdMensal();
   $('edInfo').innerHTML = `Lançado por ${esc(c.criado_por_nome || '?')} em ${dataHora(c.criado_em)}` +
     (c.pago_em ? `<br>Pago em ${dataDia(c.pago_em)}` : '') +
     (c.alterado_por_nome && c.alterado_em !== c.criado_em ? `<br>Última alteração: ${esc(c.alterado_por_nome)} em ${dataHora(c.alterado_em)}` : '');
@@ -1247,6 +1313,9 @@ $('pLista').addEventListener('click', e => {
   if (o) { const k = o.dataset.ord; ordem = { col: k, asc: ordem.col === k ? !ordem.asc : ['credor', 'etapa'].includes(k) }; ls.set('ordemPC', ordem); renderProcessos(); return; }
   const d = e.target.closest('[data-del]'); if (d) { excluir(d.dataset.del); return; }
   const m = e.target.closest('[data-mv]'); if (m) { abrirMover(m.dataset.mv, m.dataset.para); return; }
+  const ms = e.target.closest('[data-msim]');
+  if (ms) { abrirEditor(ms.dataset.msim); edMensalAberto = true; renderEdMensal(); setTimeout(() => $('edMensal').scrollIntoView({ block: 'center', behavior: 'smooth' }), 80); return; }
+  const mn = e.target.closest('[data-mnao]'); if (mn) { marcarNaoMensal(mn.dataset.mnao); renderProcessos(); return; }
   const it = e.target.closest('.proc, tr[data-id]'); if (it) abrirEditor(it.dataset.id);
 });
 $('lLista').addEventListener('change', e => {
@@ -1275,7 +1344,15 @@ $('edReler').onclick = async () => {
   try { await atualizar(id, { leitura: 'lendo', leitura_erro: '' }); await pedirLeitura(id); } catch (e) { toast('Erro: ' + msgErro(e)); }
 };
 ['e_valor', 'e_iss_valor', 'e_irrf_valor', 'e_valor_liquido'].forEach(i => $(i).oninput = previaChecagem);
-$('e_credor').oninput = () => { atualizarRotulos(); dicaCredor(); };
+$('e_credor').oninput = () => { atualizarRotulos(); dicaCredor(); renderEdMensal(); };
+$('e_referente').addEventListener('input', renderEdMensal);
+$('edMensal').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.hasAttribute('data-edmsim')) { edMensalAberto = true; renderEdMensal(); setTimeout(() => $('em_contrato').focus(), 50); }
+  else if (b.hasAttribute('data-edmnao')) { marcarNaoMensal(editId); renderEdMensal(); render(); }
+  else if (b.hasAttribute('data-edmcanc')) { edMensalAberto = false; $('edMensal').innerHTML = ''; renderEdMensal(); }
+  else if (b.hasAttribute('data-edmok')) cadastrarMensalDoEditor();
+});
 $('cBusca').oninput = renderCredores;
 // Mensalidades
 $('mAnt').onclick = () => { mMes = somaMes(mMes, -1); mVinc = null; renderMensais(); };

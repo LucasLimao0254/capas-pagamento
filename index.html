@@ -182,6 +182,14 @@ nav .marca{display:none}
 .mgrade input{width:100%}
 nav button{position:relative}
 .badge{position:absolute;top:3px;left:calc(50% + 6px);min-width:18px;padding:0 5px;border-radius:9px;background:#C25C63;color:#fff;font-size:11px;line-height:18px;font-weight:600;text-align:center}
+/* "É mensal?" no processo novo */
+.pmensal{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--acc-tint);font-size:13.5px;color:var(--acc-claro)}
+.pmensal span{flex:1 1 160px}
+.pmensal .btn{min-height:36px;padding:6px 14px;font-size:13.5px}
+.ed-mensal{margin-top:14px;padding:10px 12px;border-radius:8px;background:var(--acc-tint);font-size:14px}
+.ed-mensal .row{margin-top:8px}
+.ed-mensal.ok{background:var(--sub)}
+.ed-mensal .mst{margin-right:4px}
 /* Seletor de credores */
 .campo-sel{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--ctl);border-radius:8px;padding:10px 12px;background:var(--card);min-height:44px;text-align:left;cursor:pointer}
 .campo-sel span{min-width:0;overflow-wrap:anywhere}
@@ -528,6 +536,7 @@ code{color:var(--acc-claro)}
   <label for="e_nota">Observação</label><textarea id="e_nota" rows="2"></textarea>
   <div id="edChecagem"></div>
   <div id="edRet"></div>
+  <div id="edMensal"></div>
   <div class="row" style="margin-top:14px" id="edBotoes">
     <button class="btn" id="edSalvar">Salvar</button>
     <button class="btn sec" id="edReler" hidden>Ler de novo</button>

@@ -450,6 +450,92 @@ drop policy if exists "logados leem" on public.credores;
 create policy "logados leem" on public.credores for select to authenticated using (true);
 do $$ begin alter publication supabase_realtime add table public.credores; exception when duplicate_object then null; end $$;
 
+-- ============ Mensalidades (processos que devem chegar todo mês) ============
+-- Cada mensalidade é um credor + nº do contrato (em branco = qualquer processo do credor).
+-- O app considera que a do mês chegou quando entra no mês um processo desse credor com esse contrato no Referente.
+-- mensais_meses guarda as exceções de um mês: dispensada (não é devida) ou processo vinculado à mão.
+create table if not exists public.mensais (
+  id                bigint generated always as identity primary key,
+  credor            text not null,
+  contrato          text not null default '',
+  descricao         text not null default '',
+  valor             numeric(14,2),
+  dia               smallint not null default 10 check (dia between 1 and 31),
+  inicio            date not null default date_trunc('month', now())::date,
+  fim               date,
+  criado_em         timestamptz not null default now(),
+  criado_por_nome   text,
+  alterado_em       timestamptz not null default now(),
+  alterado_por_nome text
+);
+create table if not exists public.mensais_meses (
+  mensal_id   bigint not null references public.mensais(id) on delete cascade,
+  mes         date not null,
+  processo_id uuid references public.processos(id) on delete cascade,
+  dispensada  boolean not null default false,
+  motivo      text not null default '',
+  por_nome    text,
+  em          timestamptz not null default now(),
+  primary key (mensal_id, mes),
+  check (dispensada <> (processo_id is not null))
+);
+create unique index if not exists mensais_meses_processo_idx on public.mensais_meses (processo_id) where processo_id is not null;
+
+create or replace function public.pode_mensais() returns boolean
+language sql stable as $$ select public.sou_admin() or public.meu_setor() = 'compras' $$;
+
+create or replace function public.mensais_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.credor := btrim(regexp_replace(coalesce(new.credor, ''), '\s+', ' ', 'g'));
+  new.contrato := btrim(coalesce(new.contrato, ''));
+  new.descricao := btrim(coalesce(new.descricao, ''));
+  if new.credor = '' then raise exception 'Informe o credor.'; end if;
+  new.inicio := date_trunc('month', new.inicio)::date;
+  new.fim := date_trunc('month', new.fim)::date;
+  if new.fim < new.inicio then raise exception 'O último mês não pode ser antes do primeiro.'; end if;
+  if tg_op = 'INSERT' then
+    new.criado_em := now(); new.criado_por_nome := nome_usuario();
+  else
+    new.id := old.id; new.criado_em := old.criado_em; new.criado_por_nome := old.criado_por_nome;
+  end if;
+  new.alterado_em := now(); new.alterado_por_nome := nome_usuario();
+  return new;
+end $$;
+drop trigger if exists mensais_antes on public.mensais;
+create trigger mensais_antes before insert or update on public.mensais for each row execute function public.mensais_antes();
+
+create or replace function public.mensais_meses_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.mes := date_trunc('month', new.mes)::date;
+  new.motivo := btrim(coalesce(new.motivo, ''));
+  new.por_nome := nome_usuario(); new.em := now();
+  return new;
+end $$;
+drop trigger if exists mensais_meses_antes on public.mensais_meses;
+create trigger mensais_meses_antes before insert or update on public.mensais_meses for each row execute function public.mensais_meses_antes();
+
+revoke all on public.mensais, public.mensais_meses from anon;
+grant select, insert, update, delete on public.mensais, public.mensais_meses to authenticated;
+do $$ begin
+  grant all on public.mensais, public.mensais_meses to service_role;
+exception when undefined_object then null; end $$;
+revoke execute on function public.pode_mensais() from public, anon;
+grant execute on function public.pode_mensais() to authenticated;
+alter table public.mensais enable row level security;
+alter table public.mensais_meses enable row level security;
+drop policy if exists "logados leem" on public.mensais;
+drop policy if exists "compras altera" on public.mensais;
+create policy "logados leem" on public.mensais for select to authenticated using (true);
+create policy "compras altera" on public.mensais for all to authenticated using (public.pode_mensais()) with check (public.pode_mensais());
+drop policy if exists "logados leem" on public.mensais_meses;
+drop policy if exists "compras altera" on public.mensais_meses;
+create policy "logados leem" on public.mensais_meses for select to authenticated using (true);
+create policy "compras altera" on public.mensais_meses for all to authenticated using (public.pode_mensais()) with check (public.pode_mensais());
+do $$ begin alter publication supabase_realtime add table public.mensais; exception when duplicate_object then null; end $$;
+do $$ begin alter publication supabase_realtime add table public.mensais_meses; exception when duplicate_object then null; end $$;
+
 -- ============ Fotos das capas (privadas, só para logados) ============
 insert into storage.buckets (id, name, public) values ('capas', 'capas', false)
   on conflict (id) do nothing;

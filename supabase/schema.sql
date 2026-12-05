@@ -575,3 +575,189 @@ create policy "capas: compras envia" on storage.objects for insert to authentica
               and name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$'); -- só <id do processo>.jpg
 create policy "capas: setor exclui"  on storage.objects for delete to authenticated
   using (bucket_id = 'capas' and public.pode_apagar_foto(name));
+
+-- ============ Notificações no celular (Web Push) ============
+-- Fila (notificacoes) → função notify (Edge Function, a cada minuto pelo agendamento de
+-- supabase/notificacoes.sql) → serviço de push da Apple/Google → aparelho.
+-- Tipos de aviso: 'setor' (processo chegou ao meu setor), 'mensal' (resumo das mensalidades
+-- atrasadas, dias úteis às 8h; só Compras e administrador) e 'teste'.
+-- O app só usa as funções push_*; as tabelas não são acessíveis pela API.
+create table if not exists public.push_inscricoes (
+  endpoint     text primary key check (endpoint ~ '^https://' and length(endpoint) <= 2000),
+  usuario      uuid not null references public.perfis(id) on delete cascade,
+  p256dh       text not null check (length(p256dh) between 20 and 200),
+  auth         text not null check (length(auth) between 8 and 100),
+  avisos       text[] not null default '{}' check (avisos <@ array['setor', 'mensal']),
+  atualizado_em timestamptz not null default now()
+);
+create index if not exists push_inscricoes_usuario_idx on public.push_inscricoes (usuario);
+
+create table if not exists public.notificacoes (
+  id          bigint generated always as identity primary key,
+  usuario     uuid not null references public.perfis(id) on delete cascade,
+  tipo        text not null check (tipo in ('setor', 'mensal', 'teste')),
+  processo_id uuid references public.processos(id) on delete cascade,
+  titulo      text not null,
+  corpo       text not null default '',
+  url         text not null default './',
+  criado_em   timestamptz not null default now(),
+  enviado_em  timestamptz
+);
+create index if not exists notificacoes_pendentes_idx on public.notificacoes (id) where enviado_em is null;
+
+alter table public.push_inscricoes enable row level security;
+alter table public.notificacoes enable row level security;
+revoke all on public.push_inscricoes, public.notificacoes from anon, authenticated;
+-- Só a função notify (chave do servidor) mexe nelas. Projetos novos do Supabase não dão isso sozinhos.
+do $$ begin
+  grant select, update on public.notificacoes to service_role;
+  grant select, delete on public.push_inscricoes to service_role;
+exception when undefined_object then null; end $$;
+
+-- A pessoa tem algum aparelho que quer este tipo de aviso.
+create or replace function public.quer_aviso(p_usuario uuid, p_tipo text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from push_inscricoes where usuario = p_usuario and p_tipo = any (avisos))
+$$;
+
+-- Linha do processo no aviso: credor, valor e referente.
+create or replace function public.linha_aviso(p public.processos) returns text
+language sql stable set search_path = public as $$
+  select coalesce(nullif(btrim(left(p.credor, 80)), ''), '(sem credor)')
+    || coalesce(' · R$ ' || translate(to_char(p.valor, 'FM999,999,990.00'), ',.', '.,'), '')
+    || case when coalesce(p.referente, 'N/D') in ('', 'N/D') then '' else ' · ' || left(p.referente, 80) end
+$$;
+
+-- Liga este aparelho à pessoa conectada (ou atualiza o que ela quer receber).
+create or replace function public.push_inscrever(p_endpoint text, p_p256dh text, p_auth text, p_avisos text[])
+returns void language plpgsql security definer set search_path = public as $$
+declare pode_mensal boolean := public.sou_admin() or public.meu_setor() = 'compras';
+begin
+  if auth.uid() is null then raise exception 'Faça login.' using errcode = '42501'; end if;
+  p_avisos := array(select distinct a from unnest(coalesce(p_avisos, '{}')) a
+                    where a = 'setor' or (pode_mensal and a = 'mensal') order by a);
+  insert into push_inscricoes (endpoint, usuario, p256dh, auth, avisos)
+  values (p_endpoint, auth.uid(), p_p256dh, p_auth, p_avisos)
+  on conflict (endpoint) do update
+    set usuario = excluded.usuario, p256dh = excluded.p256dh, auth = excluded.auth,
+        avisos = excluded.avisos, atualizado_em = now();
+end $$;
+
+create or replace function public.push_cancelar(p_endpoint text) returns void
+language sql security definer set search_path = public as $$
+  delete from push_inscricoes where endpoint = p_endpoint and usuario = auth.uid()
+$$;
+
+-- Aviso de teste para os aparelhos da própria pessoa (no máximo um por minuto).
+create or replace function public.push_teste() returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null or not exists (select 1 from push_inscricoes where usuario = auth.uid())
+     or exists (select 1 from notificacoes where usuario = auth.uid() and tipo = 'teste'
+                and criado_em > now() - interval '1 minute') then
+    return false;
+  end if;
+  insert into notificacoes (usuario, tipo, titulo, corpo)
+  values (auth.uid(), 'teste', 'Notificações ativadas', 'Este aparelho vai receber os avisos do Protocolo de Pagamento.');
+  return true;
+end $$;
+
+-- Processo passou para outro setor: avisa as pessoas desse setor (menos quem moveu).
+create or replace function public.avisar_setor() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  destino text := public.setor_responsavel(new.para);
+  p processos;
+  titulo text;
+  corpo text;
+begin
+  if new.de is null or destino is null or destino is not distinct from public.setor_responsavel(new.de) then
+    return null;
+  end if;
+  select * into p from processos where id = new.processo_id;
+  if p.id is null then return null; end if;
+  titulo := case
+    when coalesce(new.obs, '') like 'Desfeito%' then 'Passo desfeito: processo voltou ao seu setor'
+    when new.para = 'correcao' then 'Processo devolvido para correção'
+    when new.para = 'controle_corrigido' then 'Processo corrigido chegou ao Controle'
+    when new.para = 'controle' then 'Processo chegou ao Controle Interno'
+    else 'Processo chegou ao seu setor' end;
+  corpo := public.linha_aviso(p)
+    || case when new.para = 'correcao' and coalesce(btrim(new.obs), '') <> '' then E'\nMotivo: ' || left(btrim(new.obs), 200) else '' end
+    || coalesce(E'\nPor ' || nullif(new.por_nome, ''), '');
+  insert into notificacoes (usuario, tipo, processo_id, titulo, corpo)
+  select pf.id, 'setor', p.id, titulo, corpo
+  from perfis pf
+  where pf.setor = destino and pf.id is distinct from new.por and public.quer_aviso(pf.id, 'setor');
+  return null;
+end $$;
+drop trigger if exists avisar_setor on public.status_historico;
+create trigger avisar_setor after insert on public.status_historico
+  for each row execute function public.avisar_setor();
+
+-- Nº do contrato comparável, palavra por palavra (igual ao app): "Nº 050/2023-FMUS" → " n 50 2023 fmus "
+create or replace function public.tok_contrato(t text) returns text
+language sql immutable as $$
+  select ' ' || btrim(regexp_replace(
+           regexp_replace(
+             regexp_replace(lower(translate(coalesce(t, ''),
+               'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇáàâãäéèêëíìîïóòôõöúùûüç',
+               'AAAAAEEEEIIIIOOOOOUUUUCaaaaaeeeeiiiiooooouuuuc')),
+               '(^|[^0-9])0+([0-9])', '\1\2', 'g'),
+             '([0-9]+)', ' \1 ', 'g'),
+           '[^a-z0-9]+', ' ', 'g')) || ' '
+$$;
+create or replace function public.contrato_bate(referente text, contrato text) returns boolean
+language sql immutable as $$
+  select btrim(public.tok_contrato(contrato)) = '' or position(public.tok_contrato(contrato) in public.tok_contrato(referente)) > 0
+$$;
+
+-- Mensalidades do mês que já passaram do dia combinado sem processo (mesma regra da aba Mensais).
+create or replace function public.mensais_atrasadas(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
+returns setof public.mensais language sql stable security definer set search_path = public as $$
+  select m.* from mensais m
+  where m.inicio <= date_trunc('month', p_dia)::date
+    and (m.fim is null or m.fim >= date_trunc('month', p_dia)::date)
+    and p_dia > date_trunc('month', p_dia)::date
+              + (least(m.dia, extract(day from date_trunc('month', p_dia) + interval '1 month - 1 day')::int) - 1)
+    and not exists (select 1 from mensais_meses x
+                    where x.mensal_id = m.id and x.mes = date_trunc('month', p_dia)::date)
+    and not exists (
+      select 1 from processos p
+      where not p.diarias and p.credor <> 'Diárias' and p.leitura = 'ok'
+        and public.norm_credor(p.credor) <> '' and public.norm_credor(p.credor) = public.norm_credor(m.credor)
+        and date_trunc('month', p.criado_em at time zone 'America/Sao_Paulo')::date = date_trunc('month', p_dia)::date
+        and public.contrato_bate(p.referente, m.contrato)
+        and not exists (select 1 from mensais_meses v where v.processo_id = p.id))
+$$;
+
+-- Resumo dos dias úteis (agendado em supabase/notificacoes.sql), para o Compras e o administrador.
+-- Também apaga avisos com mais de 30 dias.
+create or replace function public.fila_resumo_diario(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
+returns integer language plpgsql security definer set search_path = public as $$
+declare n integer;
+begin
+  delete from notificacoes where criado_em < now() - interval '30 days';
+  with a as (select * from public.mensais_atrasadas(p_dia)),
+       t as (select count(*) as n, string_agg(a.credor || case when a.contrato <> '' then ' (' || a.contrato || ')' else '' end,
+                                               ' · ' order by a.credor) as lista from a)
+  insert into notificacoes (usuario, tipo, titulo, corpo)
+  select pf.id, 'mensal',
+    case when t.n = 1 then '1 mensalidade atrasada' else t.n || ' mensalidades atrasadas' end,
+    left(t.lista, 500)
+  from perfis pf cross join t
+  where t.n > 0 and (pf.admin or pf.setor = 'compras') and public.quer_aviso(pf.id, 'mensal')
+    and not exists (select 1 from notificacoes x where x.usuario = pf.id and x.tipo = 'mensal'
+                    and x.criado_em > now() - interval '20 hours');
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+revoke execute on function
+  public.quer_aviso(uuid, text), public.linha_aviso(public.processos), public.avisar_setor(),
+  public.mensais_atrasadas(date), public.fila_resumo_diario(date),
+  public.push_inscrever(text, text, text, text[]), public.push_cancelar(text), public.push_teste()
+  from public, anon, authenticated;
+grant execute on function
+  public.push_inscrever(text, text, text, text[]), public.push_cancelar(text), public.push_teste()
+  to authenticated;

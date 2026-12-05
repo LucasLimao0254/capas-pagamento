@@ -437,6 +437,91 @@ function renderLista() {
 }
 function render() { if (!usuario) return; idxDup = null; renderProcessos(); renderLista(); renderMensais(); if (abaAtual === 'ajustes') renderCredores(); }
 
+/* ===================== Notificações no celular (Web Push) ===================== */
+// Este aparelho se inscreve (push_inscrever) e diz o que quer receber; quem envia é a função
+// "notify" do Supabase. No iPhone só funciona com o app instalado na Tela de Início (iOS 16.4+).
+const AVISOS = {
+  setor: { label: 'Processo chegou ao meu setor', dica: 'Quando outra pessoa manda um processo para o seu setor ou o devolve.' },
+  mensal: { label: 'Mensalidades atrasadas', dica: 'Dias úteis, às 8h, se alguma mensalidade do mês passou do dia.', mensal: true },
+};
+const avisosPossiveis = () => Object.keys(AVISOS).filter(k => !AVISOS[k].mensal || podeMensais());
+function avisosEscolhidos() {
+  const s = ls.get('avisos', null);
+  return Array.isArray(s) ? avisosPossiveis().filter(k => s.includes(k)) : avisosPossiveis();
+}
+const pushSuportado = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const ehIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const instalado = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// 'semchave' | 'instalar' | 'naosuporta' | 'negado' | 'off' | 'on'
+async function estadoPush() {
+  if (!CFG.vapidPublicKey) return 'semchave';
+  if (!pushSuportado()) return ehIOS() && !instalado() ? 'instalar' : 'naosuporta';
+  if (Notification.permission === 'denied') return 'negado';
+  const reg = await navigator.serviceWorker.getRegistration();
+  return (await reg?.pushManager.getSubscription()) ? 'on' : 'off';
+}
+const chaveBytes = b64 => {
+  const t = b64.replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), c => c.charCodeAt(0));
+};
+const mesmaChave = (buf, b64) => {
+  if (!buf) return false;
+  const a = new Uint8Array(buf), b = chaveBytes(b64);
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+};
+// Inscrição deste aparelho; refeita se a chave do servidor mudou.
+async function inscricaoPush(criar) {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !mesmaChave(sub.options?.applicationServerKey, CFG.vapidPublicKey)) { await sub.unsubscribe(); sub = null; }
+  if (!sub && criar) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveBytes(CFG.vapidPublicKey) });
+  return sub;
+}
+async function gravarInscricao(sub) {
+  const { endpoint, keys } = sub.toJSON();
+  const { error } = await sb.rpc('push_inscrever', { p_endpoint: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth, p_avisos: avisosEscolhidos() });
+  if (error) throw error;
+}
+// Pede a permissão (tem de ser a primeira coisa depois do toque: nada de await antes) e liga o aparelho à conta.
+function ativarPush() {
+  return Notification.requestPermission().then(async perm => {
+    if (perm !== 'granted') return perm === 'denied' ? 'negado' : 'off';
+    ls.set('pushDesligado', false);
+    await gravarInscricao(await inscricaoPush(true));
+    return 'on';
+  });
+}
+// Ao entrar no app e ao mudar as opções: confirma a inscrição no banco (se a pessoa não desligou).
+async function sincronizarPush() {
+  if (!CFG.vapidPublicKey || !pushSuportado() || Notification.permission !== 'granted' || ls.get('pushDesligado', false)) return;
+  try { const sub = await inscricaoPush(true); if (sub) await gravarInscricao(sub); } catch (e) { console.warn('push', e); }
+}
+// Desliga neste aparelho. Sem conexão, o servidor descobre sozinho no próximo envio.
+async function desativarPush() {
+  if (!pushSuportado()) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = await reg?.pushManager.getSubscription(); if (!sub) return;
+  try { await sb.rpc('push_cancelar', { p_endpoint: sub.endpoint }); } catch { }
+  await sub.unsubscribe();
+}
+const TXT_PUSH = {
+  semchave: 'As notificações ainda não foram configuradas no servidor (falta a chave no config.js).',
+  instalar: 'No iPhone, as notificações só funcionam com o app instalado: no Safari, toque em Compartilhar → Adicionar à Tela de Início, e abra o app por lá.',
+  naosuporta: 'Este navegador não recebe notificações.',
+  negado: 'As notificações estão bloqueadas para este app. Libere nos Ajustes do aparelho (Notificações) e volte aqui.',
+  off: 'Receba um aviso no aparelho, mesmo com o app fechado.',
+  on: 'Ativadas neste aparelho.',
+};
+async function renderPush() {
+  const st = await estadoPush().catch(() => 'naosuporta');
+  $('pushEstado').textContent = TXT_PUSH[st];
+  $('bPushAtivar').hidden = st !== 'off';
+  $('bPushTeste').hidden = $('bPushDesativar').hidden = st !== 'on';
+  const esc1 = avisosEscolhidos();
+  $('pushAvisos').innerHTML = ['off', 'on'].includes(st) ? avisosPossiveis().map(k => `<label class="check aviso-op">
+    <input type="checkbox" data-aviso="${k}" ${esc1.includes(k) ? 'checked' : ''}><span>${AVISOS[k].label}<small class="muted">${AVISOS[k].dica}</small></span></label>`).join('') : '';
+}
+
 /* ===================== Renderização: Ajustes ===================== */
 function renderAjustes() {
   if (!usuario) return;
@@ -445,6 +530,7 @@ function renderAjustes() {
   $('aEmail').textContent = `${usuario.email || ''} · ${perf.setor ? SETORES[perf.setor] : 'sem setor'}${perf.admin ? ' · administrador' : ''}`;
   if (document.activeElement !== $('aNome')) $('aNome').value = perf.nome || '';
   $('boxAdmin').hidden = !perf.admin;
+  renderPush();
   $('bImport').hidden = !podeLancar(); // importar cria processos, e só o Compras (ou o administrador) cria
   if (!perf.admin) return;
   // pendência: sem setor (não vê/mexe em nada) ou sem nome (vai preencher no primeiro acesso)
@@ -1231,6 +1317,7 @@ async function entrouNoApp(user) {
   if (filtros.p.f === 'todos' && meuSetor() && !ls.get('filtroEscolhido', false)) { filtros.p.f = 'comigo'; render(); }
   assinarTempoReal();
   verificarLocalAntigo();
+  sincronizarPush();
 }
 function pedirNome() {
   $('nErro').textContent = ''; $('nNome').value = '';
@@ -1461,7 +1548,27 @@ $('aEquipe').addEventListener('change', async e => {
   if (error || !data.length) { toast('Erro: ' + (error ? msgErro(error) : 'sem permissão')); renderAjustes(); return; }
   perfis.set(id, data[0]); render(); renderAjustes(); toast('Equipe atualizada.');
 });
-$('bSair').onclick = async () => { if (confirm('Sair desta conta?')) { await sb.auth.signOut(); } };
+// sair: este aparelho deixa de receber os avisos desta conta (quem entrar depois liga de novo)
+$('bSair').onclick = async () => { if (confirm('Sair desta conta?')) { await desativarPush().catch(() => { }); await sb.auth.signOut(); } };
+// Notificações
+$('bPushAtivar').onclick = () => {
+  $('pushErro').textContent = '';
+  ativarPush().then(st => { if (st === 'on') toast('Notificações ativadas.'); renderPush(); })
+    .catch(e => { $('pushErro').textContent = 'Não foi possível ativar: ' + msgErro(e); renderPush(); });
+};
+$('bPushDesativar').onclick = async () => {
+  ls.set('pushDesligado', true); $('pushErro').textContent = '';
+  await desativarPush().catch(() => { }); renderPush(); toast('Notificações desativadas neste aparelho.');
+};
+$('bPushTeste').onclick = async () => {
+  const { data, error } = await sb.rpc('push_teste');
+  if (error) { $('pushErro').textContent = msgErro(error); return; }
+  toast(data ? 'Teste enviado: deve chegar em até 1 minuto.' : 'Espere 1 minuto entre um teste e outro.', 3500);
+};
+$('pushAvisos').addEventListener('change', async () => {
+  ls.set('avisos', [...$('pushAvisos').querySelectorAll('[data-aviso]:checked')].map(c => c.dataset.aviso));
+  if (await estadoPush() === 'on') { await sincronizarPush(); toast('Preferência salva.'); }
+});
 $('bExport').onclick = exportarCSV;
 $('bImport').onclick = () => $('fImport').click();
 $('fImport').onchange = async e => {

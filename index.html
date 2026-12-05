@@ -128,6 +128,10 @@ label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
 .dica-foto{font-size:12px;color:var(--mut);margin:-2px 0 4px}
 .check{display:flex;align-items:center;gap:8px;margin:10px 2px 0;font-size:14px;min-height:44px}
 .check input{width:20px;height:20px;accent-color:var(--acc)}
+.aviso-op{align-items:flex-start}
+.aviso-op input{flex:none;margin-top:1px}
+.aviso-op span{display:flex;flex-direction:column;gap:2px}
+.aviso-op small{font-size:12.5px}
 .acoes{display:flex;flex-direction:column;gap:6px;margin:8px 0}
 .acoes .btn{width:100%;text-align:center;padding:10px 12px;min-height:44px;font-size:15px}
 .proc .acoes{flex-direction:row;flex-wrap:wrap;margin:8px 0 0}
@@ -451,6 +455,13 @@ code{color:var(--acc-claro)}
       <label for="aNome">Seu nome (aparece em quem lançou e em quem moveu cada etapa)</label>
       <input type="text" id="aNome" autocomplete="name">
       <div class="row" style="margin-top:10px"><button class="btn" id="bSalvarNome">Salvar nome</button></div>
+    </div>
+    <div class="card" id="boxPush">
+      <b>Notificações neste aparelho</b>
+      <p class="muted" id="pushEstado"></p>
+      <div id="pushAvisos"></div>
+      <div id="pushErro" class="aviso" role="alert"></div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="bPushAtivar" hidden>Ativar notificações</button><button class="btn sec" id="bPushTeste" hidden>Enviar teste</button><button class="btn sec" id="bPushDesativar" hidden>Desativar</button></div>
     </div>
     <div class="card" id="boxAdmin" hidden>
       <div class="titulo-box"><b>Equipe (administrador)</b><span class="tag am" id="aPend" hidden></span></div>

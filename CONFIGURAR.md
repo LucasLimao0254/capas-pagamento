@@ -45,6 +45,35 @@ Sem setor, a pessoa só visualiza.
 
 Pronto: cada pessoa abre o app, entra com e-mail e senha e, em **Ajustes**, coloca o próprio nome.
 
+## 9. Notificações no celular (opcional)
+Avisos que chegam com o app fechado:
+- **Processo chegou ao meu setor**: quando outra pessoa manda um processo para o seu setor ou o devolve.
+- **Mensalidades atrasadas**: de segunda a sexta, às 8h. Só para o Compras e o administrador.
+
+Para ativar:
+1. **Banco:** rode o `schema.sql` de novo, como em [Atualizações do banco](#atualizações-do-banco).
+2. **Chaves:** na pasta do app, rode no seu terminal:
+   ```powershell
+   node supabase/chaves-notificacao.mjs
+   ```
+   - A chave pública é gravada sozinha no `config.js`.
+   - A privada aparece **uma única vez**. Não a coloque no repositório, no app nem no chat.
+3. **Segredos:** em **Edge Functions → Secrets → Add new secret**, crie `VAPID_PUBLIC_KEY` e `VAPID_PRIVATE_KEY` com os dois valores mostrados.
+4. **Função:** em **Edge Functions → Deploy a new function → Via Editor**:
+   - Nome: `notify`.
+   - Cole todo o conteúdo de [`supabase/functions/notify/index.ts`](supabase/functions/notify/index.ts) e clique em **Deploy**.
+   - **Desligue "Verify JWT"**, porque quem chama a função é o agendamento do banco. Ela é segura assim: só envia o que já está na fila.
+5. **Conferência:** abra `https://SEU-PROJETO.supabase.co/functions/v1/notify` no navegador. A resposta esperada é `{"notificacoes":0,...}`.
+   - Um erro sobre VAPID quer dizer que falta um segredo.
+   - Um erro que cita `403` ou `notificacoes` quer dizer que o `schema.sql` não foi rodado.
+6. **Agendamento:** no **SQL Editor**, rode [`supabase/notificacoes.sql`](supabase/notificacoes.sql).
+   - Para conferir: `select jobname, schedule, active from cron.job;`
+7. **App:** publique o app com o `config.js` novo.
+8. **Em cada aparelho:** abra o app, vá em **Ajustes → Notificações neste aparelho → Ativar notificações** e toque em **Enviar teste**.
+   - No iPhone, só funciona com o app instalado na Tela de Início (iOS 16.4 ou mais recente). Pelo Safari, não.
+
+Trocar as chaves desliga as notificações de todos os aparelhos. Depois disso, cada pessoa precisa ativar de novo.
+
 ## Atualizações do banco
 Quando uma versão nova do app trouxer mudanças em `supabase/schema.sql`, cole o arquivo inteiro de novo no
 **SQL Editor** e clique em **Run** *antes* de publicar o app. Ele só acrescenta o que falta e converte os dados.

@@ -74,6 +74,11 @@ Para ativar:
 
 Trocar as chaves desliga as notificações de todos os aparelhos. Depois disso, cada pessoa precisa ativar de novo.
 
+## 10. Calendário de certidões
+A aba **Certidões** usa a tabela `certidoes` e o bucket privado `certidoes`, criados pelo `supabase/schema.sql`
+(rode o arquivo de novo no SQL Editor se o banco for de antes desta aba). Não há chave nem função para configurar:
+o app lê os PDFs no próprio aparelho, sem enviá-los para leitura. PDFs digitalizados (sem texto) são preenchidos à mão.
+
 ## Atualizações do banco
 Quando uma versão nova do app trouxer mudanças em `supabase/schema.sql`, cole o arquivo inteiro de novo no
 **SQL Editor** e clique em **Run** *antes* de publicar o app. Ele só acrescenta o que falta e converte os dados.

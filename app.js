@@ -103,7 +103,7 @@ async function carregarMensais() {
   mensaisMeses = new Map(b.data.map(x => [chaveMes(x.mensal_id, x.mes), x]));
 }
 async function carregarTudo() {
-  await Promise.all([carregarPerfis(), carregarCredores(), carregarMensais()]);
+  await Promise.all([carregarPerfis(), carregarCredores(), carregarMensais(), carregarCertidoes()]);
   const todos = [];
   for (let de = 0; ; de += 1000) {
     const { data, error } = await sb.from('processos').select('*').order('criado_em', { ascending: false }).range(de, de + 999);
@@ -141,6 +141,10 @@ function assinarTempoReal() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'mensais' }, ev => {
       if (ev.eventType === 'DELETE') mensais.delete(ev.old.id); else mensais.set(ev.new.id, normMensal(ev.new));
       agendarRender();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'certidoes' }, ev => {
+      if (ev.eventType === 'DELETE') certidoes.delete(ev.old.id); else certidoes.set(ev.new.id, ev.new);
+      idxCert = null; agendarRender();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'mensais_meses' }, ev => {
       if (ev.eventType === 'DELETE') mensaisMeses.delete(chaveMes(ev.old.mensal_id, ev.old.mes));
@@ -275,7 +279,8 @@ function avisosHtml(c, comReceb) {
   return duplicatasDe(c).map(d => `<div class="aviso">⚠ ${esc(textoDup(d))}</div>`).join('') +
     checar(c).map(x => `<div class="aviso ${x.grave ? '' : 'am'}">⚠ ${esc(x.t)}</div>`).join('') +
     (comReceb && !c.data_recebimento && exigeReceb(c) ? `<div class="aviso am">⚠ Falta a data de recebimento${c.foto_path ? ' (não estava na capa)' : ''}.</div>` : '') +
-    (ret.length ? `<div class="aviso am">💰 A recolher: ${ret.map(r => r.toUpperCase()).join(' e ')}</div>` : '');
+    (ret.length ? `<div class="aviso am">💰 A recolher: ${ret.map(r => r.toUpperCase()).join(' e ')}</div>` : '') +
+    avisosCert(c);
 }
 function renderProcessos() {
   const perf = meuPerfil();
@@ -435,7 +440,387 @@ function renderLista() {
   document.body.classList.toggle('combarra', !!sel.length && abaAtual === 'lista'); // o aviso sobe para não cobrir a barra
   $('barraInfo').innerHTML = `<b>${sel.length}</b> selecionado${sel.length > 1 ? 's' : ''} · ${fmt(r2(sel.reduce((s, c) => s + montante(c), 0)))}`;
 }
-function render() { if (!usuario) return; idxDup = null; renderProcessos(); renderLista(); renderMensais(); if (abaAtual === 'ajustes') renderCredores(); }
+function render() { if (!usuario) return; idxDup = null; idxCert = null; renderProcessos(); renderLista(); renderMensais(); renderCertidoes(); if (abaAtual === 'ajustes') renderCredores(); }
+
+/* ===================== Leitura do texto das certidões ===================== */
+// Os PDFs oficiais (Receita/PGFN, Caixa, TST, SEFAZ, Prefeituras) trazem texto: o app tira dali o tipo,
+// a validade, a emissão, o CNPJ e o nome. Tudo no aparelho, sem enviar a nenhum serviço.
+const TIPOS_CERT = {
+  federal: 'Federal (Receita/PGFN)',
+  fgts: 'FGTS (CRF)',
+  trabalhista: 'Trabalhista (CNDT)',
+  estadual: 'Estadual (débitos)',
+  estadual_da: 'Estadual (dívida ativa)',
+  municipal: 'Municipal (débitos)',
+  municipal_da: 'Municipal (dívida ativa)',
+  outra: 'Outra',
+};
+const RX_DATA = '(\\d{2})\\/(\\d{2})\\/(\\d{4})';
+const RX_CNPJ = '(\\d{2}\\.?\\d{3}\\.?\\d{3}\\/?\\d{4}-?\\d{2})(?!\\d)';
+const isoDe = (d, m, a) => {
+  const dt = new Date(Date.UTC(+a, +m - 1, +d));
+  return dt.getUTCDate() === +d && dt.getUTCMonth() === +m - 1 && +a > 1990 && +a < 2100 ? `${a}-${m}-${d}` : null;
+};
+// primeira data válida que casa com um dos padrões (o grupo da data é o último do padrão)
+function dataPor(texto, padroes) {
+  for (const p of padroes) {
+    const m = new RegExp(p, 'i').exec(texto);
+    if (m) { const g = m.slice(-3); const iso = isoDe(...g); if (iso) return iso; }
+  }
+  return null;
+}
+function tipoCertidao(t) {
+  const u = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+  const da = /DIVIDA ATIVA/.test(u);
+  if (/DEBITOS TRABALHISTAS|CNDT|ACOES TRABALHISTAS/.test(u)) return 'trabalhista';
+  if (/FGTS|REGULARIDADE DO EMPREGADOR/.test(u)) return 'fgts';
+  if (/RECEITA FEDERAL|TRIBUTOS FEDERAIS|DIVIDA ATIVA DA UNIAO|PGFN/.test(u)) return 'federal';
+  if (/SECRETARIA (DE ESTADO )?DA FAZENDA|GOVERNO DO ESTADO|SEFAZ|TRIBUTOS ESTADUAIS/.test(u)) return da ? 'estadual_da' : 'estadual';
+  if (/PREFEITURA|MUNICIPA/.test(u)) return da ? 'municipal_da' : 'municipal';
+  return 'outra';
+}
+const soDigitos = s => String(s || '').replace(/\D/g, '');
+function cnpjCertidao(t) {
+  for (const p of [`CPF\\/CNPJ:[\\s\\S]{0,80}?\\b${RX_CNPJ}`, `sob o\\s+(?:CNPJ|n[ºo°.]+)\\W*${RX_CNPJ}`, `Inscri[çc][ãa]o:\\s*${RX_CNPJ}`,
+    `Nome:[^\\n]*\\n?\\s*CNPJ:\\s*${RX_CNPJ}`, `\\b${RX_CNPJ}`]) {
+    const m = new RegExp(p, 'i').exec(t);
+    if (m && soDigitos(m[1]).length === 14) return soDigitos(m[1]);
+  }
+  return '';
+}
+function nomeCertidao(t) {
+  for (const p of [/Nome:\s*([^\n]+)/, /Raz[ãa]o\s*Social:\s*([^\n]+)/i, /^Raz[ãa]o (?!Social)([A-ZÀ-Ú0-9][^\n]+)/m, /CPF\/CNPJ \d{14}\s*\n([A-ZÀ-Ú0-9][^\n]+)/, /Contribuinte:\s*CPF\/CNPJ:\s*([A-ZÀ-Ú][^\n\d]+?)\s+\d{11,14}/,
+    /interessad[ao]\s+([A-ZÀ-Ú0-9][^,]{2,120}?)\s*,/, /empresa\s+([A-ZÀ-Ú0-9][^,]{2,120}?)\s*,/]) {
+    const m = p.exec(t);
+    if (m) {
+      const n = m[1].replace(/\((MATRIZ|FILIAL)[^)]*\)/gi, '').replace(/\s+/g, ' ').trim();
+      if (n.length >= 3 && !/^(CPF|CNPJ)/i.test(n)) return n;
+    }
+  }
+  return '';
+}
+function lerCertidao(texto) {
+  const t = String(texto || '').replace(/[ \t\u00a0]+/g, ' ');
+  const validade = dataPor(t, [
+    `Validade:\\s*${RX_DATA}\\s*a\\s*${RX_DATA}`,                // FGTS: "Validade: 21/04/2026 a 20/05/2026"
+    `V[áa]lida at[ée]\\s*(?:o dia\\s*)?${RX_DATA}`,               // Receita/PGFN
+    `validade at[ée]\\s*(?:o dia\\s*)?${RX_DATA}`,                // Prefeituras
+    `Validade da Certid[ãa]o:[^\\n]{0,40}?${RX_DATA}`,            // SEFAZ: "90 (noventa) dias: 26/05/2026"
+    `Validade:\\s*${RX_DATA}`,                                    // TST
+    `v[áa]lida por \\d+ dias[^\\n]*\\n\\s*${RX_DATA}`,               // "válida por 090 dias…" com a data embaixo
+    `${RX_DATA}\\s+\\d{2}:\\d{2}(?::\\d{2})?\\s+${RX_DATA}`,      // tabela "emissão hora validade"
+  ]);
+  const emissao = dataPor(t, [
+    `Emitida [àa]s [\\d:]+ do dia\\s*${RX_DATA}`, `Expedi[çc][ãa]o:\\s*${RX_DATA}`, `Validade:\\s*${RX_DATA}\\s*a\\s`,
+    `Data da\\s+\\S+\\s+${RX_DATA}`, `${RX_DATA}\\s+\\d{2}:\\d{2}:\\d{2}`,
+  ]);
+  return { tipo: tipoCertidao(t), validade, emissao: emissao && validade && emissao > validade ? null : emissao, cnpj: cnpjCertidao(t), nome: nomeCertidao(t), comTexto: t.replace(/\s/g, '').length > 40 };
+}
+
+/* ===================== Calendário de certidões ===================== */
+// Validade das certidões de cada credor. A vigente de credor + tipo é a de validade mais longe; as outras
+// ficam como renovadas. Compras, Controle Interno e administrador cadastram (mesma regra do banco).
+const podeCertidoes = () => souAdmin() || !!meuSetor();
+const TIPOS_PRINC = ['federal', 'fgts', 'trabalhista', 'estadual', 'estadual_da', 'municipal', 'municipal_da'];
+const PDF_JS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+let certidoes = new Map();
+let idxCert = null;      // credor (norm) → certidões vigentes
+let cMes = null, cDia = null, cModo = 'cal'; // cMes: 'aaaa-mm' (o mês atual na primeira vez)
+let cFila = [], cSeq = 0; // certidões esperando revisão (lidas dos PDFs ou em edição)
+
+async function carregarCertidoes() {
+  const { data, error } = await sb.from('certidoes').select('*').order('validade');
+  if (error) { console.warn('certidoes', error); return; } // banco ainda sem a tabela
+  certidoes = new Map(data.map(c => [c.id, c])); idxCert = null;
+}
+const diasAte = d => Math.round((Date.parse(d) - Date.parse(hojeISO())) / 864e5);
+const stCert = c => { const d = diasAte(c.validade); return d < 0 ? 'vencida' : d <= 7 ? 'vence' : 'ok'; };
+const nomeTipo = c => c.tipo === 'outra' ? (c.descricao || 'Outra certidão') : TIPOS_CERT[c.tipo].replace(/ \(.*\)$/, '') + (/_da$/.test(c.tipo) ? ' (dívida ativa)' : '');
+const chaveVig = c => norm(c.credor) + '|' + c.tipo + (c.tipo === 'outra' ? '|' + norm(c.descricao) : '');
+function vigentes() {
+  const m = new Map();
+  for (const c of certidoes.values()) {
+    const k = chaveVig(c), a = m.get(k);
+    if (!a || c.validade > a.validade || (c.validade === a.validade && c.id > a.id)) m.set(k, c);
+  }
+  return [...m.values()];
+}
+function indiceCert() {
+  if (idxCert) return idxCert;
+  idxCert = new Map();
+  for (const c of vigentes()) { const k = norm(c.credor); if (!idxCert.has(k)) idxCert.set(k, []); idxCert.get(k).push(c); }
+  return idxCert;
+}
+const ehVigente = c => (indiceCert().get(norm(c.credor)) || []).includes(c);
+const certAlerta = () => vigentes().filter(c => stCert(c) !== 'ok').length;
+// Aviso no processo: certidão do credor vencida ou vencendo (até o pagamento)
+function avisosCert(p) {
+  if (p.diarias || p.credor === 'Diárias' || ['pos_pagamento', 'concluido'].includes(p.status) || !certidoes.size) return '';
+  const lst = indiceCert().get(norm(p.credor)) || [];
+  const venc = lst.filter(c => stCert(c) === 'vencida'), vence = lst.filter(c => stCert(c) === 'vence');
+  return (venc.length ? `<div class="aviso">⚠ Certidão vencida: ${venc.map(c => `${esc(nomeTipo(c))} (${dataDia(c.validade)})`).join(', ')}</div>` : '') +
+    (vence.length ? `<div class="aviso am">⚠ Certidão vence em breve: ${vence.map(c => `${esc(nomeTipo(c))} (${quandoVence(c)})`).join(', ')}</div>` : '');
+}
+function quandoVence(c) {
+  const d = diasAte(c.validade);
+  return d < -1 ? `venceu há ${-d} dias` : d === -1 ? 'venceu ontem' : d === 0 ? 'vence hoje' : d === 1 ? 'vence amanhã' : `vence em ${d} dias`;
+}
+
+/* ---- Leitura dos PDFs (pdf.js carregado só quando precisa; roda nesta página, sem enviar o arquivo) ---- */
+let pdfJsCarregando = null;
+function carregarPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  const js = (src, sri) => new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = src; s.integrity = sri; s.crossOrigin = 'anonymous'; s.onload = ok;
+    s.onerror = () => { s.remove(); no(new Error('Não foi possível carregar o leitor de PDF. Verifique a internet.')); };
+    document.head.appendChild(s);
+  });
+  // o "worker" carregado como script roda na própria página (a CSP só permite workers do próprio site)
+  return pdfJsCarregando ||= js(PDF_JS + 'pdf.worker.min.js', 'sha384-SnzOobpRMLXZ52iJvZm/C0fYw0OQemTXzTjIsdsfMcrCtCEe9qgzxTd3RSklO5x2')
+    .then(() => js(PDF_JS + 'pdf.min.js', 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e'))
+    .then(() => window.pdfjsLib)
+    .catch(e => { pdfJsCarregando = null; throw e; });
+}
+async function textosDoPdf(arquivo) {
+  const lib = await carregarPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await arquivo.arrayBuffer()), isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
+  const paginas = [];
+  try {
+    for (let i = 1; i <= Math.min(doc.numPages, 40); i++) {
+      const c = await (await doc.getPage(i)).getTextContent();
+      let t = ''; for (const it of c.items) t += it.str + (it.hasEOL ? '\n' : ' ');
+      paginas.push(t);
+    }
+  } finally { doc.destroy(); }
+  return paginas;
+}
+// Um PDF pode juntar várias certidões: cada página com validade é uma (a página anterior sem validade entra junto)
+function certidoesDoPdf(paginas) {
+  const achadas = []; let antes = '', iniAntes = 0;
+  paginas.forEach((t, i) => {
+    const r = lerCertidao(antes + '\n' + t);
+    if (r.validade && (r.tipo !== 'outra' || /certid/i.test(t))) { achadas.push({ ...r, pagina: antes ? iniAntes : i + 1 }); antes = ''; }
+    else { antes = t; iniAntes = i + 1; }
+  });
+  if (!achadas.length) achadas.push({ ...lerCertidao(paginas.join('\n')), pagina: null });
+  if (paginas.length === 1) achadas.forEach(a => a.pagina = null);
+  return achadas;
+}
+function credorDaCertidao(r) {
+  if (r.cnpj) for (const c of certidoes.values()) if (c.cnpj === r.cnpj) return c.credor; // CNPJ já visto em outra certidão
+  return credorCadastrado(r.nome) || credorParecido(r.nome) || '';
+}
+async function lerPdfsCertidoes(arquivos) {
+  if (!podeCertidoes()) { toast('Só o Compras, o Controle Interno e o administrador cadastram certidões.'); return; }
+  const pdfs = arquivos.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+  if (pdfs.length < arquivos.length) toast('Só arquivos PDF são lidos aqui.', 3500);
+  if (!pdfs.length) return;
+  cModo = 'cal'; $('cLendo').hidden = false; $('cLendo').textContent = `Lendo ${pdfs.length === 1 ? 'o PDF' : pdfs.length + ' PDFs'}…`;
+  for (const f of pdfs) {
+    const arq = { blob: f, nome: f.name, path: null };
+    if (f.size > 10 * 1024 * 1024) { toast(`${f.name}: maior que 10 MB.`, 4000); continue; }
+    let achadas;
+    try { achadas = certidoesDoPdf(await textosDoPdf(f)); }
+    catch (e) { console.warn(e); achadas = [{ tipo: 'outra', validade: null, emissao: null, cnpj: '', nome: '', comTexto: false, pagina: null, falhou: msgErro(e) }]; }
+    for (const r of achadas) {
+      const credor = credorDaCertidao(r);
+      const dup = [...certidoes.values()].find(c => credor && norm(c.credor) === norm(credor) && c.tipo === r.tipo && c.validade === r.validade);
+      cFila.push({
+        k: ++cSeq, id: null, arq, pagina: r.pagina, credor, lido: r.nome, cnpj: r.cnpj, tipo: r.tipo, descricao: '',
+        validade: r.validade || '', emissao: r.emissao || '',
+        aviso: r.falhou ? `Não foi possível ler este PDF (${r.falhou}). Preencha à mão.`
+          : !r.comTexto ? 'Este PDF não tem texto (parece digitalizado): preencha os campos à mão.'
+          : !r.validade ? 'Não achei a validade no PDF: confira e preencha.' : dup ? 'Esta certidão já está cadastrada (mesmo credor, tipo e validade).' : '',
+      });
+    }
+    renderCertidoes();
+  }
+  $('cLendo').hidden = true; renderCertidoes();
+  $('cRev').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+function editarCertidao(id) {
+  const c = certidoes.get(id); if (!c) return;
+  cFila = cFila.filter(x => x.id !== id);
+  cFila.unshift({ k: ++cSeq, id, arq: null, arquivo: c.arquivo, pagina: c.pagina, credor: c.credor, lido: '', cnpj: c.cnpj, tipo: c.tipo, descricao: c.descricao,
+    validade: c.validade, emissao: c.emissao || '', aviso: '' });
+  renderCertidoes(); $('cRev').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+function novaCertidaoManual() {
+  cFila.unshift({ k: ++cSeq, id: null, arq: null, pagina: null, credor: '', lido: '', cnpj: '', tipo: 'federal', descricao: '', validade: '', emissao: '', aviso: '' });
+  renderCertidoes(); $('cRev').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+async function salvarCertidao(it, silencioso) {
+  const box = document.querySelector(`[data-ck="${it.k}"] [data-cerro]`);
+  const erro = !norm(it.credor) ? 'Escolha o credor.' : !/^\d{4}-\d{2}-\d{2}$/.test(it.validade) ? 'Informe a validade.'
+    : it.emissao && it.emissao > it.validade ? 'A emissão não pode ser depois da validade.'
+    : it.tipo === 'outra' && !it.descricao.trim() ? 'Diga qual é a certidão (descrição).'
+    : soDigitos(it.cnpj) && ![11, 14].includes(soDigitos(it.cnpj).length) ? 'CNPJ com 14 dígitos (ou CPF com 11), ou em branco.' : '';
+  it.erro = erro;
+  if (erro) { if (box) box.textContent = erro; return false; }
+  try {
+    it.salvando = true;
+    if (it.arq && !it.arq.path) {
+      const path = crypto.randomUUID() + '.pdf';
+      const up = await sb.storage.from('certidoes').upload(path, it.arq.blob, { contentType: 'application/pdf', upsert: false });
+      if (up.error) throw up.error;
+      it.arq.path = path;
+    }
+    const d = {
+      credor: credorCadastrado(it.credor) || it.credor.trim().replace(/\s+/g, ' '), cnpj: soDigitos(it.cnpj), tipo: it.tipo,
+      descricao: it.tipo === 'outra' ? it.descricao.trim() : '', validade: it.validade, emissao: it.emissao || null,
+      arquivo: it.arq ? it.arq.path : it.arquivo || null, pagina: it.pagina || null,
+    };
+    const { data, error } = await (it.id ? sb.from('certidoes').update(d).eq('id', it.id).select() : sb.from('certidoes').insert(d).select());
+    if (error) throw error;
+    if (!data?.length) throw new Error('Sem permissão para salvar esta certidão.');
+    certidoes.set(data[0].id, data[0]); idxCert = null;
+    cFila = cFila.filter(x => x !== it);
+    if (!silencioso) toast(it.id ? 'Certidão alterada.' : 'Certidão salva.');
+    agendarRender(); return true;
+  } catch (e) {
+    it.erro = msgErro(e); if (box) box.textContent = it.erro; return false;
+  } finally { it.salvando = false; }
+}
+async function salvarTodasCertidoes() {
+  let ok = 0; $('cSalvarTodas').disabled = true;
+  for (const it of [...cFila]) if (await salvarCertidao(it, true)) ok++;
+  $('cSalvarTodas').disabled = false;
+  toast(cFila.length ? `${ok} salvas. Confira as que ficaram.` : `${ok} certidões salvas.`, 3500);
+  renderCertidoes();
+}
+async function excluirCertidao(id) {
+  const c = certidoes.get(id); if (!c) return;
+  if (!confirm(`Excluir a certidão ${nomeTipo(c)} de ${c.credor} (validade ${dataDia(c.validade)})?`)) return;
+  const { error } = await sb.from('certidoes').delete().eq('id', id);
+  if (error) { toast(msgErro(error), 4000); return; }
+  certidoes.delete(id); idxCert = null;
+  if (c.arquivo && ![...certidoes.values()].some(x => x.arquivo === c.arquivo)) sb.storage.from('certidoes').remove([c.arquivo]).catch(() => { });
+  toast('Certidão excluída.'); renderCertidoes();
+}
+async function verPdfCertidao(path, pagina, blob) {
+  const pg = pagina ? '#page=' + pagina : '';
+  if (blob) { window.open(URL.createObjectURL(blob) + pg, '_blank'); return; }
+  const w = window.open('', '_blank'); // abre já no clique (senão o navegador bloqueia a janela)
+  const { data } = await sb.storage.from('certidoes').createSignedUrl(path, 600);
+  if (!data) { if (w) w.close(); toast('Não foi possível abrir o PDF.'); return; }
+  if (w) w.location.href = data.signedUrl + pg; else location.href = data.signedUrl + pg;
+}
+
+/* ---- Tela ---- */
+function renderCertidoes() {
+  if (!usuario) return;
+  const pode = podeCertidoes(), vig = vigentes(), hoje = hojeISO();
+  const nVenc = vig.filter(c => stCert(c) === 'vencida').length, nVence = vig.filter(c => stCert(c) === 'vence').length;
+  $('navCert').textContent = nVenc + nVence || ''; $('navCert').hidden = !(nVenc + nVence);
+  if (abaAtual !== 'certidoes') return;
+  cMes ||= mesAtual();
+  $('cBotoes').hidden = !pode;
+  $('cResumo').innerHTML = vig.length ? `<div class="mcont">${nVenc ? `<span class="mst atrasada">${nVenc} vencida${nVenc === 1 ? '' : 's'}</span>` : ''}${nVence ? `<span class="mst pendente">${nVence} vence${nVence === 1 ? '' : 'm'} em até 7 dias</span>` : ''}<span class="mst chegou">${vig.length - nVenc - nVence} em dia</span></div>` : '';
+  $('cChips').innerHTML = [['cal', 'Calendário'], ['credor', 'Por credor'], ['vencidas', `Vencidas (${nVenc})`]]
+    .map(([k, t]) => `<button data-cmodo="${k}" class="${cModo === k ? 'on' : ''}">${t}</button>`).join('');
+  renderRevisao();
+  $('cCal').hidden = cModo !== 'cal'; $('cBusca').hidden = cModo !== 'credor';
+  if (cModo === 'cal') {
+    $('cMes').textContent = nomeMes(cMes).replace(/^./, ch => ch.toUpperCase());
+    $('cHoje').hidden = cMes === mesAtual();
+    const doMes = vig.filter(c => c.validade.slice(0, 7) === cMes);
+    $('cGrade').innerHTML = gradeCert(doMes, hoje);
+    const lst = (cDia ? doMes.filter(c => c.validade === cDia) : doMes).sort((a, b) => a.validade.localeCompare(b.validade) || a.credor.localeCompare(b.credor, 'pt-BR'));
+    $('cLista').innerHTML = (cDia ? `<div class="cfiltro">Vencimentos em ${dataDia(cDia)} <button class="btn sec peq" data-cdia="">Ver o mês todo</button></div>` : '') +
+      (lst.length ? lst.map(itemCert).join('') : `<div class="vazio">${certidoes.size ? `Nenhuma certidão vence ${cDia ? 'neste dia' : 'neste mês'}.` : 'Nenhuma certidão cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>＋ Enviar PDFs</b>: o app lê a validade de cada certidão.` : '')}</div>`);
+  } else if (cModo === 'vencidas') {
+    const lst = vig.filter(c => stCert(c) === 'vencida').sort((a, b) => b.validade.localeCompare(a.validade));
+    $('cLista').innerHTML = lst.length ? lst.map(itemCert).join('') : '<div class="vazio">Nenhuma certidão vencida.</div>';
+  } else {
+    const q = norm($('cBusca').value), grupos = new Map();
+    for (const c of vig) { const k = norm(c.credor); if (q && !k.includes(q)) continue; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(c); }
+    const ordem = [...grupos.values()].sort((a, b) => a[0].credor.localeCompare(b[0].credor, 'pt-BR'));
+    $('cLista').innerHTML = ordem.slice(0, 60).map(credorCert).join('') +
+      (ordem.length > 60 ? `<p class="muted">Mostrando 60 de ${ordem.length}. Use a busca.</p>` : '') +
+      (!ordem.length ? `<div class="vazio">${q ? 'Nenhum credor com esse nome.' : 'Nenhuma certidão cadastrada.'}</div>` : '');
+  }
+}
+function gradeCert(doMes, hoje) {
+  const [a, m] = cMes.split('-').map(Number), pri = new Date(a, m - 1, 1).getDay(), nd = new Date(a, m, 0).getDate();
+  const porDia = new Map(); doMes.forEach(c => porDia.set(c.validade, [...(porDia.get(c.validade) || []), c]));
+  let h = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(d => `<span class="csem" aria-hidden="true">${d}</span>`).join('') + '<span></span>'.repeat(pri);
+  for (let d = 1; d <= nd; d++) {
+    const iso = `${cMes}-${String(d).padStart(2, '0')}`, l = porDia.get(iso) || [];
+    const st = !l.length ? '' : l.some(c => stCert(c) === 'vencida') ? 'vencida' : l.some(c => stCert(c) === 'vence') ? 'vence' : 'ok';
+    h += `<button class="cdia ${st}${iso === hoje ? ' hoje' : ''}${iso === cDia ? ' sel' : ''}" data-cdia="${l.length ? iso : ''}" ${l.length ? '' : 'disabled'}
+      aria-label="${d} de ${MESES[m - 1]}${l.length ? `: ${l.length} certidã${l.length === 1 ? 'o vence' : 'ões vencem'}` : ''}">${d}${l.length ? `<span>${l.length}</span>` : ''}</button>`;
+  }
+  return h;
+}
+function acoesCert(c) {
+  const pode = podeCertidoes();
+  return (c.arquivo ? `<button class="btn sec peq" data-cver="${c.id}">Ver PDF</button>` : '') +
+    (pode ? `<button class="btn sec peq" data-cedit="${c.id}">Editar</button><button class="btn per peq" data-cdel="${c.id}">Excluir</button>` : '');
+}
+const ROT_ST = { vencida: 'Vencida', vence: 'Vence logo', ok: 'Em dia' }, CLS_ST = { vencida: 'atrasada', vence: 'pendente', ok: 'chegou' };
+function itemCert(c) {
+  const st = stCert(c);
+  return `<div class="proc cert ${st}">
+    <div class="t"><span>${esc(c.credor)}</span><span class="mst ${CLS_ST[st]}">${ROT_ST[st]}</span></div>
+    <div class="d">${esc(nomeTipo(c))} · válida até ${dataDia(c.validade)} (${quandoVence(c)})</div>
+    ${c.cnpj ? `<div class="d muted">CNPJ ${fmtCnpj(c.cnpj)}${c.emissao ? ` · emitida em ${dataDia(c.emissao)}` : ''}</div>` : ''}
+    <div class="acoes">${acoesCert(c)}</div>
+  </div>`;
+}
+const fmtCnpj = s => s.length === 14 ? s.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : s.length === 11 ? s.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4') : s;
+function credorCert(lst) {
+  const por = new Map(lst.map(c => [c.tipo === 'outra' ? 'outra|' + c.id : c.tipo, c]));
+  const linhas = [...TIPOS_PRINC, ...[...por.keys()].filter(k => k.startsWith('outra|'))].map(k => {
+    const c = por.get(k);
+    if (!c) return `<div class="cl falta"><span>${esc(TIPOS_CERT[k].replace(/ \(.*\)$/, '') + (/_da$/.test(k) ? ' (dívida ativa)' : ''))}</span><span class="muted">não cadastrada</span></div>`;
+    const st = stCert(c);
+    return `<div class="cl"><span>${esc(nomeTipo(c))}</span><span><span class="mst ${CLS_ST[st]}">${dataDia(c.validade)}</span>
+      ${c.arquivo ? `<button class="lnk" data-cver="${c.id}">PDF</button>` : ''}${podeCertidoes() ? `<button class="lnk" data-cedit="${c.id}">Editar</button>` : ''}</span></div>`;
+  }).join('');
+  return `<div class="proc cert"><div class="t"><span>${esc(lst[0].credor)}</span></div><div class="clinhas">${linhas}</div></div>`;
+}
+function renderRevisao() {
+  const box = $('cRev');
+  if (!cFila.length) { box.innerHTML = ''; return; }
+  // não redesenha o que está sendo digitado: só cartões novos ou que saíram
+  const tem = new Set([...box.querySelectorAll('[data-ck]')].map(e => Number(e.dataset.ck)));
+  const quer = cFila.map(it => it.k);
+  if (quer.length === tem.size && quer.every(k => tem.has(k))) { atualizarTopoRev(); return; }
+  box.innerHTML = `<div class="card crev-topo"><b id="cRevTit"></b><div class="row"><button class="btn" id="cSalvarTodas">Salvar todas</button><button class="btn sec" id="cDescartarTodas">Descartar todas</button></div></div>` +
+    cFila.map(cartaoRev).join('');
+  atualizarTopoRev();
+}
+function atualizarTopoRev() {
+  const n = cFila.length;
+  $('cRevTit').textContent = n === 1 ? (cFila[0].id ? 'Editar certidão' : 'Confira antes de salvar') : `Confira ${n} certidões antes de salvar`;
+  $('cSalvarTodas').parentElement.hidden = n < 2;
+}
+function cartaoRev(it) {
+  const id = s => `cf${it.k}_${s}`;
+  const achou = it.credor && it.lido && norm(it.credor) !== norm(it.lido);
+  return `<div class="card crev" data-ck="${it.k}">
+    ${it.arq ? `<div class="crev-arq">📄 ${esc(it.arq.nome)}${it.pagina ? ` · página ${it.pagina}` : ''}</div>` : ''}
+    ${it.aviso ? `<div class="aviso am">${esc(it.aviso)}</div>` : ''}
+    <label for="${id('cred')}">Credor</label>
+    <button type="button" class="campo-sel${it.credor ? '' : ' vazio'}" id="${id('cred')}" data-ccred aria-haspopup="dialog"><span>${esc(it.credor || 'Escolher credor…')}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    ${it.lido && (!it.credor || achou) ? `<div class="dica-campo">No PDF: <b>${esc(it.lido)}</b>${!it.credor ? ` <button class="lnk" data-cusar>Usar este nome</button>` : ''}</div>` : ''}
+    <div class="mgrade">
+      <div><label for="${id('tipo')}">Tipo</label><select id="${id('tipo')}" data-cf="tipo">${Object.entries(TIPOS_CERT).map(([k, t]) => `<option value="${k}"${k === it.tipo ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label for="${id('val')}">Válida até</label><input type="date" id="${id('val')}" data-cf="validade" value="${it.validade}"></div>
+      <div><label for="${id('emi')}">Emitida em</label><input type="date" id="${id('emi')}" data-cf="emissao" value="${it.emissao}"></div>
+      <div><label for="${id('cnpj')}">CNPJ</label><input type="text" id="${id('cnpj')}" data-cf="cnpj" inputmode="numeric" value="${esc(it.cnpj ? fmtCnpj(it.cnpj) : '')}"></div>
+    </div>
+    <div data-cdesc ${it.tipo === 'outra' ? '' : 'hidden'}><label for="${id('desc')}">Qual certidão</label><input type="text" id="${id('desc')}" data-cf="descricao" maxlength="80" placeholder="ex.: Falência e concordata" value="${esc(it.descricao)}"></div>
+    <div class="aviso" data-cerro role="alert">${esc(it.erro || '')}</div>
+    <div class="row">
+      <button class="btn" data-csalvar>Salvar</button>
+      <button class="btn sec" data-cdescartar>${it.id ? 'Cancelar' : 'Descartar'}</button>
+      ${it.arq || it.arquivo ? `<button class="btn sec" data-cverfila>Ver PDF</button>` : ''}
+    </div>
+  </div>`;
+}
+const itemFila = el => { const c = el.closest('[data-ck]'); return c && cFila.find(x => x.k === Number(c.dataset.ck)); };
 
 /* ===================== Notificações no celular (Web Push) ===================== */
 // Este aparelho se inscreve (push_inscrever) e diz o que quer receber; quem envia é a função
@@ -1302,7 +1687,8 @@ function irPara(tab) {
   document.querySelectorAll('nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   atualizarBusca();
   document.body.classList.toggle('combarra', tab === 'lista' && !$('barra').hidden);
-  $('hTitulo').textContent = { processos: 'Processos', mensais: 'Mensalidades', lista: 'Relatório', ajustes: 'Ajustes' }[tab];
+  $('hTitulo').textContent = { processos: 'Processos', mensais: 'Mensalidades', certidoes: 'Calendário de certidões', lista: 'Relatório', ajustes: 'Ajustes' }[tab];
+  if (tab === 'certidoes') renderCertidoes();
   $("rolagem").scrollTo(0, 0);
 }
 // Nome é obrigatório: pelo menos 3 letras (sem contar espaços).
@@ -1464,6 +1850,38 @@ $('mLista').addEventListener('click', async e => {
     } else if (b.dataset.mdesv) { await apagarMes(id); toast('Desfeito.'); }
   } catch (er) { toast(msgErro(er), 4000); }
 });
+// Certidões
+$('bCertPdf').onclick = () => $('cArq').click();
+$('cArq').onchange = e => { const f = [...e.target.files]; e.target.value = ''; lerPdfsCertidoes(f); };
+$('bCertManual').onclick = novaCertidaoManual;
+$('cAnt').onclick = () => { cMes = somaMes(cMes, -1); cDia = null; renderCertidoes(); };
+$('cProx').onclick = () => { cMes = somaMes(cMes, 1); cDia = null; renderCertidoes(); };
+$('cHoje').onclick = () => { cMes = mesAtual(); cDia = null; renderCertidoes(); };
+$('cChips').addEventListener('click', e => { const b = e.target.closest('[data-cmodo]'); if (b) { cModo = b.dataset.cmodo; renderCertidoes(); } });
+$('cBusca').oninput = renderCertidoes;
+const redesenharRev = it => { const el = document.querySelector(`[data-ck="${it.k}"]`); if (el) el.outerHTML = cartaoRev(it); };
+$('tab-certidoes').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.cdia !== undefined) { cDia = b.dataset.cdia || null; renderCertidoes(); return; }
+  if (b.dataset.cver) { const c = certidoes.get(Number(b.dataset.cver)); if (c) verPdfCertidao(c.arquivo, c.pagina); return; }
+  if (b.dataset.cedit) { editarCertidao(Number(b.dataset.cedit)); return; }
+  if (b.dataset.cdel) { excluirCertidao(Number(b.dataset.cdel)); return; }
+  if (b.id === 'cSalvarTodas') { salvarTodasCertidoes(); return; }
+  if (b.id === 'cDescartarTodas') { if (confirm('Descartar as certidões que ainda não foram salvas?')) { cFila = []; renderCertidoes(); } return; }
+  const it = itemFila(b); if (!it) return;
+  if (b.hasAttribute('data-csalvar')) { b.disabled = true; salvarCertidao(it).finally(() => { b.disabled = false; renderCertidoes(); }); }
+  else if (b.hasAttribute('data-cdescartar')) { cFila = cFila.filter(x => x !== it); renderCertidoes(); }
+  else if (b.hasAttribute('data-cverfila')) verPdfCertidao(it.arq?.path || it.arquivo, it.pagina, it.arq && !it.arq.path ? it.arq.blob : null);
+  else if (b.hasAttribute('data-ccred')) abrirSeletorCredor(it.credor, nome => { it.credor = nome; redesenharRev(it); });
+  else if (b.hasAttribute('data-cusar')) { it.credor = credorCadastrado(it.lido) || it.lido; redesenharRev(it); }
+});
+const campoRev = e => {
+  const f = e.target.dataset.cf, it = itemFila(e.target); if (!f || !it) return;
+  it[f] = e.target.value;
+  if (f === 'tipo') e.target.closest('[data-ck]').querySelector('[data-cdesc]').hidden = it.tipo !== 'outra';
+};
+$('cRev').addEventListener('input', campoRev);
+$('cRev').addEventListener('change', campoRev);
 // Seletor de credores
 $('f_credorBtn').onclick = () => abrirSeletorCredor($('f_credor').value, definirCredorForm);
 $('csX').onclick = fecharSeletorCredor;
@@ -1605,13 +2023,15 @@ document.addEventListener('keydown', e => {
 // Arrastar fotos das capas para a janela (computador)
 let arrastando = 0;
 const temArquivos = e => [...(e.dataTransfer?.types || [])].includes('Files');
-window.addEventListener('dragenter', e => { if (!temArquivos(e)) return; e.preventDefault(); if (usuario && podeLancar()) { arrastando++; $('solte').hidden = false; } });
+window.addEventListener('dragenter', e => { if (!temArquivos(e)) return; e.preventDefault(); if (usuario && (podeLancar() || podeCertidoes())) { arrastando++; $('solte').hidden = false; } });
 window.addEventListener('dragover', e => { if (temArquivos(e)) e.preventDefault(); }); // sem isso o navegador abriria a foto
 window.addEventListener('dragleave', e => { if (temArquivos(e) && --arrastando <= 0) { arrastando = 0; $('solte').hidden = true; } });
 window.addEventListener('drop', e => {
   if (!temArquivos(e)) return;
   e.preventDefault(); arrastando = 0; $('solte').hidden = true;
   if (!usuario) return;
+  const pdfs = [...e.dataTransfer.files].filter(x => x.type === 'application/pdf' || /\.pdf$/i.test(x.name));
+  if (pdfs.length) { irPara('certidoes'); lerPdfsCertidoes(pdfs); return; } // PDFs = certidões
   if (!podeLancar()) { toast('Só o Compras lança processos novos.'); return; }
   if (editId || mv) { toast('Feche o processo aberto antes de lançar fotos.'); return; }
   const fotos = [...e.dataTransfer.files].filter(x => x.type.startsWith('image/'));

@@ -576,6 +576,86 @@ create policy "capas: compras envia" on storage.objects for insert to authentica
 create policy "capas: setor exclui"  on storage.objects for delete to authenticated
   using (bucket_id = 'capas' and public.pode_apagar_foto(name));
 
+-- ============ Certidões dos credores (calendário de validades) ============
+-- Uma linha por certidão (Federal, FGTS, Trabalhista, Estadual, Municipal…). A vigente de cada credor + tipo
+-- é a de validade mais longe; as outras ficam como histórico. O PDF fica no bucket privado "certidoes"
+-- (um arquivo pode ter várias certidões: "pagina" diz onde está cada uma).
+-- Compras, Controle Interno e administrador cadastram, alteram e excluem; todos os logados veem.
+create table if not exists public.certidoes (
+  id           bigint generated always as identity primary key,
+  credor       text not null,
+  cnpj         text not null default '' check (cnpj ~ '^([0-9]{11}|[0-9]{14})?$'),
+  tipo         text not null check (tipo in ('federal','fgts','trabalhista','estadual','estadual_da','municipal','municipal_da','outra')),
+  descricao    text not null default '' check (length(descricao) <= 80),
+  validade     date not null,
+  emissao      date,
+  arquivo      text check (arquivo ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$'),
+  pagina       smallint check (pagina between 1 and 999),
+  criado_em    timestamptz not null default now(),
+  criado_por_nome   text,
+  alterado_em       timestamptz not null default now(),
+  alterado_por_nome text,
+  check (emissao is null or emissao <= validade)
+);
+create index if not exists certidoes_validade_idx on public.certidoes (validade);
+create index if not exists certidoes_credor_idx on public.certidoes (public.norm_credor(credor));
+
+create or replace function public.pode_certidoes() returns boolean
+language sql stable security definer set search_path = public as $$ select public.sou_admin() or public.meu_setor() is not null $$;
+
+create or replace function public.certidoes_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.credor := btrim(regexp_replace(coalesce(new.credor, ''), '\s+', ' ', 'g'));
+  new.cnpj := regexp_replace(coalesce(new.cnpj, ''), '\D', '', 'g');
+  new.descricao := btrim(coalesce(new.descricao, ''));
+  if norm_credor(new.credor) = '' then raise exception 'Informe o credor.'; end if;
+  if new.validade < date '2000-01-01' or new.validade > date '2100-01-01' then raise exception 'Validade inválida.'; end if;
+  if tg_op = 'INSERT' then
+    new.criado_em := now(); new.criado_por_nome := nome_usuario();
+  else
+    new.id := old.id; new.criado_em := old.criado_em; new.criado_por_nome := old.criado_por_nome;
+  end if;
+  new.alterado_em := now(); new.alterado_por_nome := nome_usuario();
+  return new;
+end $$;
+drop trigger if exists certidoes_antes on public.certidoes;
+create trigger certidoes_antes before insert or update on public.certidoes for each row execute function public.certidoes_antes();
+
+revoke all on public.certidoes from anon;
+grant select, insert, update, delete on public.certidoes to authenticated;
+do $$ begin
+  grant all on public.certidoes to service_role;
+exception when undefined_object then null; end $$;
+revoke execute on function public.pode_certidoes(), public.certidoes_antes() from public, anon;
+revoke execute on function public.certidoes_antes() from authenticated;
+grant execute on function public.pode_certidoes() to authenticated;
+alter table public.certidoes enable row level security;
+drop policy if exists "logados leem" on public.certidoes;
+drop policy if exists "setores incluem" on public.certidoes;
+drop policy if exists "setores alteram" on public.certidoes;
+drop policy if exists "setores excluem" on public.certidoes;
+create policy "logados leem"     on public.certidoes for select to authenticated using (true);
+create policy "setores incluem"  on public.certidoes for insert to authenticated with check (public.pode_certidoes());
+create policy "setores alteram"  on public.certidoes for update to authenticated using (public.pode_certidoes()) with check (public.pode_certidoes());
+create policy "setores excluem"  on public.certidoes for delete to authenticated using (public.pode_certidoes());
+do $$ begin alter publication supabase_realtime add table public.certidoes; exception when duplicate_object then null; end $$;
+
+-- PDFs das certidões (privados, só para logados): <uuid>.pdf de até 10 MB
+insert into storage.buckets (id, name, public) values ('certidoes', 'certidoes', false)
+  on conflict (id) do nothing;
+update storage.buckets set file_size_limit = 10485760, allowed_mime_types = array['application/pdf'] where id = 'certidoes';
+drop policy if exists "certidoes: logados leem" on storage.objects;
+drop policy if exists "certidoes: setores enviam" on storage.objects;
+drop policy if exists "certidoes: setores excluem" on storage.objects;
+create policy "certidoes: logados leem" on storage.objects for select to authenticated using (bucket_id = 'certidoes');
+create policy "certidoes: setores enviam" on storage.objects for insert to authenticated
+  with check (bucket_id = 'certidoes' and public.pode_certidoes()
+              and name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$');
+create policy "certidoes: setores excluem" on storage.objects for delete to authenticated
+  using (bucket_id = 'certidoes' and public.pode_certidoes()
+         and not exists (select 1 from public.certidoes c where c.arquivo = storage.objects.name));
+
 -- ============ Notificações no celular (Web Push) ============
 -- Fila (notificacoes) → função notify (Edge Function, a cada minuto pelo agendamento de
 -- supabase/notificacoes.sql) → serviço de push da Apple/Google → aparelho.

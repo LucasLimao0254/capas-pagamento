@@ -482,7 +482,9 @@ function tipoCertidao(t) {
 const soDigitos = s => String(s || '').replace(/\D/g, '');
 function cnpjCertidao(t) {
   for (const p of [`CPF\\/CNPJ:[\\s\\S]{0,80}?\\b${RX_CNPJ}`, `sob o\\s+(?:CNPJ|n[ºo°.]+)\\W*${RX_CNPJ}`, `Inscri[çc][ãa]o:\\s*${RX_CNPJ}`,
-    `Nome:[^\\n]*\\n?\\s*CNPJ:\\s*${RX_CNPJ}`, `\\b${RX_CNPJ}`]) {
+    `Nome:[^\\n]*\\n?\\s*CNPJ:\\s*${RX_CNPJ}`,
+    `CNPJ:\\s*${RX_CNPJ}\\s+Inscri[çc][ãa]o Municipal`, // São Luís: o nº da certidão (14 dígitos) vem antes do CNPJ
+    `\\b${RX_CNPJ}`]) {
     const m = new RegExp(p, 'i').exec(t);
     if (m && soDigitos(m[1]).length === 14) return soDigitos(m[1]);
   }

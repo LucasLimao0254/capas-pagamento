@@ -370,8 +370,8 @@ language sql immutable as $$
   -- sem acentos, minúsculas, sem LTDA/ME/EPP/EIRELI/S.A., só letras e números (igual ao app)
   select regexp_replace(
            regexp_replace(lower(translate(coalesce(t, ''),
-             'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇáàâãäéèêëíìîïóòôõöúùûüç',
-             'AAAAAEEEEIIIIOOOOOUUUUCaaaaaeeeeiiiiooooouuuuc')),
+             'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ',
+             'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy')),
              '\m(ltda|me|epp|eireli|s/?a)\M', '', 'g'),
            '[^a-z0-9]', '', 'g')
 $$;
@@ -549,6 +549,44 @@ create policy "logados leem" on public.mensais_meses for select to authenticated
 create policy "compras altera" on public.mensais_meses for all to authenticated using (public.pode_mensais()) with check (public.pode_mensais());
 do $$ begin alter publication supabase_realtime add table public.mensais; exception when duplicate_object then null; end $$;
 do $$ begin alter publication supabase_realtime add table public.mensais_meses; exception when duplicate_object then null; end $$;
+
+-- Trocar o credor de uma mensalidade desfaz os vínculos à mão com processos do credor antigo
+create or replace function public.mensais_credor_trocado() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from mensais_meses e using processos p
+  where e.mensal_id = new.id and e.processo_id = p.id and norm_credor(p.credor) <> norm_credor(new.credor);
+  return null;
+end $$;
+drop trigger if exists mensais_credor_trocado on public.mensais;
+create trigger mensais_credor_trocado after update of credor on public.mensais for each row
+  when (public.norm_credor(old.credor) is distinct from public.norm_credor(new.credor))
+  execute function public.mensais_credor_trocado();
+revoke execute on function public.mensais_credor_trocado() from public, anon, authenticated;
+
+-- Processos marcados "não é mensal" ao lançar: a pergunta não volta para ninguém
+create table if not exists public.nao_mensais (
+  processo_id uuid primary key references public.processos(id) on delete cascade,
+  por_nome    text,
+  em          timestamptz not null default now()
+);
+create or replace function public.nao_mensais_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin new.por_nome := nome_usuario(); new.em := now(); return new; end $$;
+drop trigger if exists nao_mensais_antes on public.nao_mensais;
+create trigger nao_mensais_antes before insert or update on public.nao_mensais for each row execute function public.nao_mensais_antes();
+revoke execute on function public.nao_mensais_antes() from public, anon, authenticated;
+revoke all on public.nao_mensais from anon;
+grant select, insert, update, delete on public.nao_mensais to authenticated;
+do $$ begin
+  grant all on public.nao_mensais to service_role;
+exception when undefined_object then null; end $$;
+alter table public.nao_mensais enable row level security;
+drop policy if exists "logados leem" on public.nao_mensais;
+drop policy if exists "compras altera" on public.nao_mensais;
+create policy "logados leem" on public.nao_mensais for select to authenticated using (true);
+create policy "compras altera" on public.nao_mensais for all to authenticated using (public.pode_mensais()) with check (public.pode_mensais());
+do $$ begin alter publication supabase_realtime add table public.nao_mensais; exception when duplicate_object then null; end $$;
 
 -- ============ Fotos das capas (privadas, só para logados) ============
 insert into storage.buckets (id, name, public) values ('capas', 'capas', false)
@@ -781,35 +819,59 @@ language sql immutable as $$
   select ' ' || btrim(regexp_replace(
            regexp_replace(
              regexp_replace(lower(translate(coalesce(t, ''),
-               'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇáàâãäéèêëíìîïóòôõöúùûüç',
-               'AAAAAEEEEIIIIOOOOOUUUUCaaaaaeeeeiiiiooooouuuuc')),
+               'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ',
+               'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy')),
                '(^|[^0-9])0+([0-9])', '\1\2', 'g'),
              '([0-9]+)', ' \1 ', 'g'),
            '[^a-z0-9]+', ' ', 'g')) || ' '
 $$;
+-- O número só vale se não for de outro documento: em "NF 10/2026 do contrato 25/2026", 10/2026 é a nota (igual ao app)
 create or replace function public.contrato_bate(referente text, contrato text) returns boolean
-language sql immutable as $$
-  select btrim(public.tok_contrato(contrato)) = '' or position(public.tok_contrato(contrato) in public.tok_contrato(referente)) > 0
-$$;
+language plpgsql immutable set search_path = public as $$
+declare t text := tok_contrato(contrato); r text := tok_contrato(referente); ini int := 0; p int; antes text[];
+begin
+  if btrim(t) = '' then return true; end if;
+  loop
+    p := position(t in substr(r, ini + 1));
+    if p = 0 then return false; end if;
+    ini := ini + p;  -- posição (1…) do trecho em r
+    antes := array(select w from unnest(string_to_array(substr(r, 1, ini - 1), ' ')) with ordinality as x(w, k)
+                   where w <> '' and w !~ '^(n|no|numero|nro|do|da|de)$' order by k);
+    if coalesce(antes[cardinality(antes)], '') !~ '^(nf|nfe|nfse|nota|fiscal|fatura|empenho|ne|processo|proc|oficio|of|ordem|memorando|memo|parcela|medicao)$' then
+      return true;
+    end if;
+  end loop;
+end $$;
 
--- Mensalidades do mês que já passaram do dia combinado sem processo (mesma regra da aba Mensais).
+-- Mensalidades do mês que já passaram do dia combinado sem processo (mesma regra da aba Mensais):
+-- o mês do processo é o da data de recebimento (sem ela, o do lançamento); as mensalidades de contrato mais
+-- específico escolhem primeiro e cada processo conta para uma só mensalidade.
 create or replace function public.mensais_atrasadas(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
-returns setof public.mensais language sql stable security definer set search_path = public as $$
-  select m.* from mensais m
-  where m.inicio <= date_trunc('month', p_dia)::date
-    and (m.fim is null or m.fim >= date_trunc('month', p_dia)::date)
-    and p_dia > date_trunc('month', p_dia)::date
-              + (least(m.dia, extract(day from date_trunc('month', p_dia) + interval '1 month - 1 day')::int) - 1)
-    and not exists (select 1 from mensais_meses x
-                    where x.mensal_id = m.id and x.mes = date_trunc('month', p_dia)::date)
-    and not exists (
-      select 1 from processos p
-      where not p.diarias and p.credor <> 'Diárias' and p.leitura = 'ok'
-        and public.norm_credor(p.credor) <> '' and public.norm_credor(p.credor) = public.norm_credor(m.credor)
-        and date_trunc('month', p.criado_em at time zone 'America/Sao_Paulo')::date = date_trunc('month', p_dia)::date
-        and public.contrato_bate(p.referente, m.contrato)
-        and not exists (select 1 from mensais_meses v where v.processo_id = p.id))
-$$;
+returns setof public.mensais language plpgsql stable security definer set search_path = public as $$
+declare
+  v_mes date := date_trunc('month', p_dia)::date;
+  v_ultimo int := extract(day from v_mes + interval '1 month - 1 day')::int;
+  m mensais; v_pid uuid; usados uuid[] := '{}';
+begin
+  for m in select x.* from mensais x
+           where x.inicio <= v_mes and (x.fim is null or x.fim >= v_mes)
+             and not exists (select 1 from mensais_meses e where e.mensal_id = x.id and e.mes = v_mes)
+           order by btrim(tok_contrato(x.contrato)) = '', length(tok_contrato(x.contrato)) desc, x.id
+  loop
+    select p.id into v_pid from processos p
+    where not p.diarias and p.credor <> 'Diárias' and p.leitura = 'ok'
+      and norm_credor(p.credor) <> '' and norm_credor(p.credor) = norm_credor(m.credor)
+      and date_trunc('month', coalesce(p.data_recebimento, (p.criado_em at time zone 'America/Sao_Paulo')::date))::date = v_mes
+      and contrato_bate(p.referente, m.contrato)
+      and not exists (select 1 from mensais_meses v where v.processo_id = p.id)
+      and p.id <> all (usados)
+    order by coalesce(p.data_recebimento, (p.criado_em at time zone 'America/Sao_Paulo')::date), p.criado_em
+    limit 1;
+    if v_pid is not null then usados := usados || v_pid;
+    elsif p_dia > v_mes + (least(m.dia, v_ultimo) - 1) then return next m;
+    end if;
+  end loop;
+end $$;
 
 -- Resumo dos dias úteis (agendado em supabase/notificacoes.sql), para o Compras e o administrador.
 -- Também apaga avisos com mais de 30 dias.

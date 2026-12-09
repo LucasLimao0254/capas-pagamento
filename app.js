@@ -42,7 +42,10 @@ const dataHora = s => s ? new Date(s).toLocaleString('pt-BR', { day: '2-digit', 
 const dataCurta = s => s ? new Date(s).toLocaleDateString('pt-BR') : '';
 const dataDia = s => s ? s.split('-').reverse().join('/') : ''; // 'aaaa-mm-dd' -> 'dd/mm/aaaa'
 const montante = p => p.valor != null ? p.valor : (p.valor_liquido || 0);
-const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, '').replace(/[^a-z0-9]/g, '');
+// Sem acentos com a mesma tabela do banco (norm_credor e tok_contrato), para app e aviso das 8h darem o mesmo resultado
+const ACENTOS = 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ', SEM_ACENTO = 'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy';
+const semAcento = s => String(s || '').replace(/[^\x00-\x7f]/g, c => { const i = ACENTOS.indexOf(c); return i < 0 ? c : SEM_ACENTO[i]; });
+const norm = s => semAcento(s).toLowerCase().replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, '').replace(/[^a-z0-9]/g, '');
 function parseNum(s) {
   s = String(s ?? '').replace(/[R$\s]/g, '');
   if (!s) return null;
@@ -97,10 +100,11 @@ async function carregarCredores() {
   atualizarListaCredores();
 }
 async function carregarMensais() {
-  const [a, b] = await Promise.all([sb.from('mensais').select('*').order('credor'), sb.from('mensais_meses').select('*')]);
+  const [a, b, c] = await Promise.all([sb.from('mensais').select('*').order('credor'), sb.from('mensais_meses').select('*'), sb.from('nao_mensais').select('processo_id')]);
   if (a.error || b.error) { console.warn('mensais', a.error || b.error); return; } // banco ainda sem a tabela
   mensais = new Map(a.data.map(m => [m.id, normMensal(m)]));
   mensaisMeses = new Map(b.data.map(x => [chaveMes(x.mensal_id, x.mes), x]));
+  if (c.error) console.warn('nao_mensais', c.error); else naoMensal = new Set(c.data.map(x => x.processo_id));
 }
 async function carregarTudo() {
   await Promise.all([carregarPerfis(), carregarCredores(), carregarMensais(), carregarCertidoes()]);
@@ -113,6 +117,7 @@ async function carregarTudo() {
   }
   processos = new Map(todos.map(p => [p.id, normalizar(p)]));
   podarSelecao(); render(); renderAjustes();
+  levarNaoMensalAoBanco();
 }
 function assinarTempoReal() {
   if (canal) sb.removeChannel(canal);
@@ -145,6 +150,10 @@ function assinarTempoReal() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'certidoes' }, ev => {
       if (ev.eventType === 'DELETE') certidoes.delete(ev.old.id); else certidoes.set(ev.new.id, ev.new);
       idxCert = null; agendarRender();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'nao_mensais' }, ev => {
+      if (ev.eventType === 'DELETE') naoMensal.delete(ev.old.processo_id); else naoMensal.add(ev.new.processo_id);
+      agendarRender();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'mensais_meses' }, ev => {
       if (ev.eventType === 'DELETE') mensaisMeses.delete(chaveMes(ev.old.mensal_id, ev.old.mes));
@@ -1059,20 +1068,56 @@ const chaveMes = (id, mes) => id + '|' + mesDe(mes);
 const normMensal = m => ({ ...m, valor: n2(m.valor) });
 const ativaEm = (m, mes) => mesDe(m.inicio) <= mes && (!m.fim || mes <= mesDe(m.fim));
 // Nº do contrato comparável, palavra por palavra: "Nº 050/2023-FMUS" → " n 50 2023 fmus " (sem acentos nem zeros à esquerda)
-const tokContrato = s => ' ' + String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-  .replace(/\d+/g, d => ' ' + Number(d) + ' ').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
-function contratoBate(ref, contrato) { const t = tokContrato(contrato); return !t.trim() || tokContrato(ref).includes(t); }
+const tokContrato = s => ' ' + semAcento(s).toLowerCase()
+  .replace(/\d+/g, d => ' ' + d.replace(/^0+(?=\d)/, '') + ' ').replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+// O número só vale se não for de outro documento: em "NF 10/2026 do contrato 25/2026", 10/2026 é a nota, não o contrato
+const RX_NAO_CONTRATO = /^(nf|nfe|nfse|nota|fiscal|fatura|empenho|ne|processo|proc|oficio|of|ordem|memorando|memo|parcela|medicao)$/;
+const RX_LIGACAO = /^(n|no|numero|nro|do|da|de)$/;
+function contratoBate(ref, contrato) {
+  const t = tokContrato(contrato); if (!t.trim()) return true;
+  const r = tokContrato(ref);
+  for (let i = r.indexOf(t); i >= 0; i = r.indexOf(t, i + 1)) {
+    const antes = r.slice(0, i).split(' ').filter(w => w && !RX_LIGACAO.test(w));
+    if (!RX_NAO_CONTRATO.test(antes[antes.length - 1] || '')) return true;
+  }
+  return false;
+}
 const mesmoCredor = (m, p) => !p.diarias && p.credor !== 'Diárias' && p.leitura === 'ok' && !!norm(p.credor) && norm(p.credor) === norm(m.credor);
 // Processos vinculados à mão a um mês: não contam no mês em que entraram
 function vinculados() { const s = new Set(); for (const x of mensaisMeses.values()) if (x.processo_id) s.add(x.processo_id); return s; }
 
-function situacaoMensal(m, mes, vinc = vinculados()) {
+// Mês do processo: o da data de recebimento; sem ela, o do lançamento no app
+const mesDoProc = p => p.data_recebimento ? mesDe(p.data_recebimento) : mesLocal(p.criado_em);
+const diaLocal = ts => { const d = new Date(ts); return `${mesLocal(ts)}-${String(d.getDate()).padStart(2, '0')}`; };
+const diaDoProc = p => p.data_recebimento || diaLocal(p.criado_em);
+// Processo que chegou no mês para cada mensalidade (mesma regra de mensais_atrasadas no banco):
+// as de contrato mais específico escolhem primeiro e cada processo conta para uma só mensalidade.
+// Guardado só até o fim da tarefa atual (os dados não mudam no meio de um desenho da tela).
+const cacheMes = new Map();
+function chegadasDoMes(mes) {
+  if (cacheMes.has(mes)) return cacheMes.get(mes);
+  if (!cacheMes.size) queueMicrotask(() => cacheMes.clear());
+  const vinc = vinculados(), porCredor = new Map();
+  for (const q of processos.values()) {
+    if (vinc.has(q.id) || q.diarias || q.credor === 'Diárias' || q.leitura !== 'ok' || mesDoProc(q) !== mes) continue;
+    const n = norm(q.credor); if (!n) continue;
+    if (!porCredor.has(n)) porCredor.set(n, []); porCredor.get(n).push(q);
+  }
+  for (const l of porCredor.values()) l.sort((a, b) => diaDoProc(a).localeCompare(diaDoProc(b)) || a.criado_em.localeCompare(b.criado_em));
+  const ordem = [...mensais.values()].filter(m => ativaEm(m, mes) && !mensaisMeses.has(chaveMes(m.id, mes)))
+    .sort((a, b) => (!tokContrato(a.contrato).trim() - !tokContrato(b.contrato).trim()) || tokContrato(b.contrato).length - tokContrato(a.contrato).length || a.id - b.id);
+  const usados = new Set(), res = new Map();
+  for (const m of ordem) {
+    const p = (porCredor.get(norm(m.credor)) || []).find(q => !usados.has(q.id) && contratoBate(q.referente, m.contrato));
+    if (p) { usados.add(p.id); res.set(m.id, p); }
+  }
+  cacheMes.set(mes, res); return res;
+}
+function situacaoMensal(m, mes) {
   const ex = mensaisMeses.get(chaveMes(m.id, mes));
   if (ex?.dispensada) return { st: 'dispensada', ex };
   if (ex?.processo_id && processos.get(ex.processo_id)) return { st: 'chegou', p: processos.get(ex.processo_id), ex };
-  let p = null;
-  for (const q of processos.values())
-    if (!vinc.has(q.id) && mesLocal(q.criado_em) === mes && mesmoCredor(m, q) && contratoBate(q.referente, m.contrato) && (!p || q.criado_em < p.criado_em)) p = q;
+  const p = chegadasDoMes(mes).get(m.id);
   if (p) return { st: 'chegou', p };
   const [a, b] = mes.split('-').map(Number);
   const limite = `${mes}-${String(Math.min(m.dia, new Date(a, b, 0).getDate())).padStart(2, '0')}`;
@@ -1080,8 +1125,8 @@ function situacaoMensal(m, mes, vinc = vinculados()) {
   const hj = hojeISO();
   return hj > limite ? { st: 'atrasada', limite, dias: Math.round((new Date(hj) - new Date(limite)) / 864e5) } : { st: 'pendente', limite };
 }
-function faltasNoMes(mes, vinc = vinculados()) {
-  let n = 0; for (const m of mensais.values()) if (ativaEm(m, mes) && situacaoMensal(m, mes, vinc).st === 'atrasada') n++;
+function faltasNoMes(mes) {
+  let n = 0; for (const m of mensais.values()) if (ativaEm(m, mes) && situacaoMensal(m, mes).st === 'atrasada') n++;
   return n;
 }
 const atrasadasAgora = () => faltasNoMes(mesAtual());
@@ -1093,20 +1138,20 @@ const ORDEM_ST = { atrasada: 0, pendente: 1, futura: 2, chegou: 3, dispensada: 4
 
 function renderMensais() {
   if (!usuario) return;
-  const pode = podeMensais(), v = vinculados(), nAtras = atrasadasAgora();
+  const pode = podeMensais(), nAtras = atrasadasAgora();
   $('navMensais').textContent = nAtras || ''; $('navMensais').hidden = !nAtras;
   $('mMes').textContent = nomeMes(mMes).replace(/^./, c => c.toUpperCase());
   $('mProx').disabled = mMes >= somaMes(mesAtual(), 1);
   $('mHoje').hidden = mMes === mesAtual();
   $('bNovaMensal').hidden = !pode || mFormId !== undefined;
   $('mForm').hidden = mFormId === undefined;
-  const itens = [...mensais.values()].filter(m => ativaEm(m, mMes)).map(m => ({ m, s: situacaoMensal(m, mMes, v) }))
+  const itens = [...mensais.values()].filter(m => ativaEm(m, mMes)).map(m => ({ m, s: situacaoMensal(m, mMes) }))
     .sort((x, y) => ORDEM_ST[x.s.st] - ORDEM_ST[y.s.st] || x.m.credor.localeCompare(y.m.credor, 'pt-BR'));
   const cont = {}; itens.forEach(i => cont[i.s.st] = (cont[i.s.st] || 0) + 1);
   const partes = [['chegou', 'chegou', 'chegaram'], ['pendente', 'pendente', 'pendentes'], ['atrasada', 'atrasada', 'atrasadas'], ['futura', 'a vencer', 'a vencer'], ['dispensada', 'dispensada', 'dispensadas']]
     .filter(([k]) => cont[k]).map(([k, um, vs]) => `<span class="mst ${k}">${cont[k]} ${cont[k] === 1 ? um : vs}</span>`);
   const faltas = [];
-  for (let i = 1; i <= 12; i++) { const mm = somaMes(mesAtual(), -i), n = faltasNoMes(mm, v); if (n && mm !== mMes) faltas.push(`<a href="#" data-mes="${mm}">${nomeMes(mm)} (${n})</a>`); }
+  for (let i = 1; i <= 12; i++) { const mm = somaMes(mesAtual(), -i), n = faltasNoMes(mm); if (n && mm !== mMes) faltas.push(`<a href="#" data-mes="${mm}">${nomeMes(mm)} (${n})</a>`); }
   $('mResumo').innerHTML = (partes.length ? `<div class="mcont">${partes.join('')}</div>` : '') +
     (faltas.length ? `<div class="mfaltas">Não chegaram em meses anteriores: ${faltas.join(', ')}</div>` : '');
   if (editId) renderEdMensal(); // mensalidade criada/alterada: atualiza o quadro do editor aberto
@@ -1118,7 +1163,7 @@ function itemMensal({ m, s }) {
   let st, acoes = '';
   if (s.st === 'chegou') {
     const p = s.p, dif = m.valor != null && Math.abs(montante(p) - m.valor) > 0.009;
-    st = `<div class="d"><span class="mst chegou">Chegou</span> em ${dataCurta(p.criado_em)}${s.ex ? ' (vinculado à mão)' : ''} · ${fmt(montante(p))}</div>
+    st = `<div class="d"><span class="mst chegou">Chegou</span> em ${p.data_recebimento ? dataDia(p.data_recebimento) : dataCurta(p.criado_em)}${s.ex ? ' (vinculado à mão)' : ''} · ${fmt(montante(p))}</div>
       <div class="d">${etapaPill(p)}</div>${dif ? `<div class="aviso">Valor diferente do esperado (${fmt(m.valor)}).</div>` : ''}`;
     acoes = `<button class="btn sec peq" data-mabrir="${p.id}">Ver processo</button>` + (pode && s.ex ? `<button class="btn sec peq" data-mdesv="${m.id}">Desvincular</button>` : '');
   } else if (s.st === 'dispensada') {
@@ -1141,13 +1186,14 @@ function itemMensal({ m, s }) {
 function escolhaVinculo(m) {
   const v = vinculados();
   // Processo que já é o desta mensalidade no mês em que entrou: aparece por último, avisando que sai de lá
-  const usado = p => { const mm = mesLocal(p.criado_em); return ativaEm(m, mm) && situacaoMensal(m, mm, v).p?.id === p.id ? mm : null; };
+  const usado = p => { const mm = mesDoProc(p); return ativaEm(m, mm) && situacaoMensal(m, mm).p?.id === p.id ? mm : null; };
   const cands = [...processos.values()].filter(p => mesmoCredor(m, p) && !v.has(p.id)).map(p => ({ p, u: usado(p) }))
     .sort((a, b) => (!!a.u - !!b.u) || (contratoBate(b.p.referente, m.contrato) - contratoBate(a.p.referente, m.contrato)) || b.p.criado_em.localeCompare(a.p.criado_em)).slice(0, 40);
   if (!cands.length) return `<div class="mvinc muted">Nenhum processo de ${esc(m.credor)} disponível para vincular.</div>`;
   return `<div class="mvinc"><label for="mvsel">Processo de ${esc(nomeMes(mMes))}</label>
     <select id="mvsel" data-mvsel="${m.id}"><option value="">Escolha…</option>${cands.map(({ p, u }) =>
-      `<option value="${p.id}">${dataCurta(p.criado_em)} · ${esc(p.referente || 'N/D')} · ${fmt(montante(p))}${u ? ` (já conta em ${nomeMes(u)})` : ''}</option>`).join('')}</select></div>`;
+      `<option value="${p.id}">${p.data_recebimento ? dataDia(p.data_recebimento) : dataCurta(p.criado_em)} · ${esc(p.referente || 'N/D')} · ${fmt(montante(p))}${u ? ` (já conta em ${nomeMes(u)})` : ''}</option>`).join('')}</select>
+    <div class="mvbot"><button class="btn peq" data-mvok="${m.id}" disabled>Vincular</button><button class="btn sec peq" data-mvcanc="${m.id}">Cancelar</button></div></div>`;
 }
 function abrirFormMensal(id) {
   const m = id == null ? null : mensais.get(id);
@@ -1182,12 +1228,17 @@ async function salvarMensal() {
   if (erro) { $('mErro').textContent = erro; return; }
   d.credor = credorCadastrado(d.credor) || d.credor; // mesma grafia da lista de credores
   d.inicio += '-01'; d.fim = d.fim ? d.fim + '-01' : null;
+  const velha = mFormId && mensais.get(mFormId);
+  const perdem = velha && norm(velha.credor) !== norm(d.credor)
+    ? [...mensaisMeses.entries()].filter(([k, x]) => k.startsWith(velha.id + '|') && x.processo_id && norm(processos.get(x.processo_id)?.credor) !== norm(d.credor)) : [];
+  if (perdem.length && !confirm(`Esta mensalidade tem ${perdem.length === 1 ? '1 processo' : perdem.length + ' processos'} de ${velha.credor} vinculado${perdem.length === 1 ? '' : 's'} à mão (${perdem.map(([, x]) => nomeMes(mesDe(x.mes))).join(', ')}).\nAo trocar o credor para ${d.credor}, ${perdem.length === 1 ? 'esse vínculo é desfeito' : 'esses vínculos são desfeitos'}. Continuar?`)) return;
   $('mSalvar').disabled = true;
   const { data, error } = await (mFormId ? sb.from('mensais').update(d).eq('id', mFormId).select() : sb.from('mensais').insert(d).select());
   $('mSalvar').disabled = false;
   if (error || !data.length) { $('mErro').textContent = error ? msgErro(error) : 'Só o Compras e o administrador alteram as mensalidades.'; return; }
   mensais.set(data[0].id, normMensal(data[0])); mFormId = undefined;
-  renderMensais(); toast('Mensalidade salva.');
+  perdem.forEach(([k]) => mensaisMeses.delete(k)); // o banco já apagou (o tempo real confirma)
+  render(); toast(perdem.length ? 'Mensalidade salva. Vínculos do credor antigo desfeitos.' : 'Mensalidade salva.');
 }
 async function excluirMensal() {
   const m = mensais.get(mFormId); if (!m) return;
@@ -1212,21 +1263,34 @@ async function apagarMes(id) {
 
 /* ===================== "É mensal?" ao lançar ===================== */
 // Processo novo (Montagem) de um credor/contrato que ainda não é mensalidade: pergunta uma vez se chega todo mês.
-// "Não" fica guardado neste aparelho; "Sim" cadastra a mensalidade já com os dados do processo.
-let naoMensal = new Set(ls.get('naoMensal', []));
+// "Não" fica guardado no banco (a pergunta não volta para ninguém); "Sim" cadastra a mensalidade já com os dados do processo.
+let naoMensal = new Set();
 let edMensalAberto = false; // editor: formulário curto da mensalidade aberto
 const mensalDoProc = p => [...mensais.values()].find(m => mesmoCredor(m, p) && contratoBate(p.referente, m.contrato)) || null;
 // Nº do contrato dentro do Referente ("Contrato Nº 011/2026-SEMED" → "011/2026-SEMED"); sem número de contrato, fica em branco
 const contratoDe = ref => (String(ref || '').match(/\d+\s*\/\s*\d{2,4}(?:\s*-\s*[A-Za-zÀ-ú]+)?/) || [''])[0].replace(/\s+/g, '');
 const perguntaMensal = p => podeMensais() && p.status === 'montagem' && p.leitura === 'ok' && !p.diarias && p.credor !== 'Diárias'
   && !!norm(p.credor) && !naoMensal.has(p.id) && !vinculados().has(p.id) && !mensalDoProc(p);
-function marcarNaoMensal(id) {
-  naoMensal.add(id); ls.set('naoMensal', [...naoMensal].slice(-500));
+async function marcarNaoMensal(id) {
+  naoMensal.add(id);
+  const { error } = await sb.from('nao_mensais').upsert({ processo_id: id });
+  if (error) { naoMensal.delete(id); toast(msgErro(error), 4000); render(); if (editId === id) renderEdMensal(); }
+}
+// Versões antigas guardavam o "não" só no aparelho: leva para o banco uma vez
+async function levarNaoMensalAoBanco() {
+  const velhos = ls.get('naoMensal', []); if (!velhos.length || !podeMensais()) return;
+  const ids = velhos.filter(id => processos.has(id) && !naoMensal.has(id));
+  if (ids.length) {
+    const { error } = await sb.from('nao_mensais').upsert(ids.map(processo_id => ({ processo_id })));
+    if (error) { console.warn('nao_mensais', error); return; }
+    ids.forEach(id => naoMensal.add(id)); agendarRender();
+  }
+  try { localStorage.removeItem('naoMensal'); } catch { }
 }
 // Processo como está no editor (o que foi digitado vale mais que o salvo)
 function procDoEditor() {
   const c = editId && processos.get(editId); if (!c) return null;
-  return { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', diarias: $('e_credor').value.trim() === 'Diárias' };
+  return { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', data_recebimento: $('e_data_recebimento').value || null, diarias: $('e_credor').value.trim() === 'Diárias' };
 }
 function renderEdMensal() {
   const box = $('edMensal'), p = procDoEditor();
@@ -1245,7 +1309,7 @@ function renderEdMensal() {
   if (box.querySelector('#em_dia')) return; // já aberto: não apaga o que está sendo digitado
   const base = p.data_recebimento || hojeISO();
   box.innerHTML = `<div class="ed-mensal"><b>Nova mensalidade</b>
-    <div class="muted">${esc(credorCadastrado(p.credor) || p.credor)}, a partir de ${esc(nomeMes(mesLocal(p.criado_em)))}.</div>
+    <div class="muted">${esc(credorCadastrado(p.credor) || p.credor)}, a partir de ${esc(nomeMes(mesDoProc(p)))}.</div>
     <label for="em_contrato">Nº do contrato</label>
     <input type="text" id="em_contrato" value="${esc(contratoDe(p.referente))}" placeholder="em branco = qualquer processo do credor" autocomplete="off">
     <div class="mgrade">
@@ -1259,7 +1323,7 @@ async function cadastrarMensalDoEditor() {
   const p = procDoEditor(); if (!p) return;
   const dia = Number($('em_dia').value);
   if (!(Number.isInteger(dia) && dia >= 1 && dia <= 31)) { $('em_erro').textContent = 'O dia vai de 1 a 31.'; return; }
-  const mes = mesLocal(p.criado_em);
+  const mes = mesDoProc(p);
   const d = { credor: credorCadastrado(p.credor) || p.credor, contrato: $('em_contrato').value.trim(), descricao: '', valor: parseNum($('em_valor').value), dia, inicio: mes + '-01', fim: null };
   const { data, error } = await sb.from('mensais').insert(d).select();
   if (error || !data.length) { $('em_erro').textContent = error ? msgErro(error) : 'Só o Compras e o administrador cadastram mensalidades.'; return; }
@@ -1722,7 +1786,7 @@ async function salvarNome(nome) {
 }
 function saiuDoApp() {
   fecharMover(); editId = null; editNovo = false; editEtapa = null; $('sheet').classList.remove('on');
-  usuario = null; processos = new Map(); perfis = new Map(); mensais = new Map(); mensaisMeses = new Map(); mFormId = undefined;
+  usuario = null; processos = new Map(); perfis = new Map(); mensais = new Map(); mensaisMeses = new Map(); naoMensal = new Set(); mFormId = undefined;
   if (canal) { sb.removeChannel(canal); canal = null; }
   $('hInfo').textContent = ''; $('hTitulo').textContent = 'Protocolo de Pagamento';
   mostrar('login');
@@ -1840,9 +1904,16 @@ $('mExcluir').onclick = excluirMensal;
 $('mResumo').addEventListener('click', e => { const a = e.target.closest('[data-mes]'); if (a) { e.preventDefault(); mMes = a.dataset.mes; mVinc = null; renderMensais(); } });
 $('mLista').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
-  const id = Number(b.dataset.mvinc || b.dataset.mdisp || b.dataset.mdesv || b.dataset.medit);
+  const id = Number(b.dataset.mvinc || b.dataset.mdisp || b.dataset.mdesv || b.dataset.medit || b.dataset.mvok || b.dataset.mvcanc);
   try {
     if (b.dataset.mabrir) abrirEditor(b.dataset.mabrir);
+    else if (b.dataset.mvcanc) { mVinc = null; renderMensais(); }
+    else if (b.dataset.mvok) {
+      const sel = $('mvsel'); if (!sel?.value) return;
+      b.disabled = true;
+      try { await gravarMes(id, { dispensada: false, processo_id: sel.value }); toast('Processo vinculado a ' + nomeMes(mMes) + '.'); }
+      finally { b.disabled = false; }
+    }
     else if (b.dataset.medit) abrirFormMensal(id);
     else if (b.dataset.mvinc) { mVinc = mVinc === id ? null : id; renderMensais(); }
     else if (b.dataset.mdisp) {
@@ -1915,10 +1986,9 @@ $('csLista').addEventListener('click', async e => {
     }
   } catch (er) { $('csErro').textContent = msgErro(er); }
 });
-$('mLista').addEventListener('change', async e => {
-  const s = e.target.closest('[data-mvsel]'); if (!s || !s.value) return;
-  try { await gravarMes(Number(s.dataset.mvsel), { dispensada: false, processo_id: s.value }); toast('Processo vinculado a ' + nomeMes(mMes) + '.'); }
-  catch (er) { toast(msgErro(er), 4000); }
+$('mLista').addEventListener('change', e => {
+  const s = e.target.closest('[data-mvsel]'); if (!s) return;
+  const ok = s.closest('.mvinc').querySelector('[data-mvok]'); if (ok) ok.disabled = !s.value;
 });
 
 $('cLista').addEventListener('click', async e => {

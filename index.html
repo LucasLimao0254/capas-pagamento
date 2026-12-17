@@ -18,7 +18,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
 <style>
-/* Tema Nocturne: fundo escuro azul-acinzentado, acento lilás usado como linha (contorno), nunca como preenchimento. */
+/* Tema Nocturne: fundo escuro azul-acinzentado, acento lilás. Só a ação principal de cada tela é preenchida;
+   as demais são contorno (.cont) ou neutras (.sec). Espaçamentos na escala 4 · 8 · 12 · 16 · 24. */
 :root{
   color-scheme:dark;
   --bg:#161826; --card:#232532; --sub:#292b31; --txt:#E9E9ED; --mut:#9397AB;
@@ -31,7 +32,12 @@
 [hidden]{display:none!important}
 html,body{margin:0;height:100%;overscroll-behavior:none}
 body{font:16px/1.35 "Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--txt);
-  display:flex;flex-direction:column;overflow:hidden}
+  display:flex;flex-direction:column;overflow:hidden;font-variant-numeric:tabular-nums}
+/* Ícones (símbolos no início do <body>) */
+.ic{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px;margin-right:6px}
+.btn .ic{width:18px;height:18px;vertical-align:-4px}
+.ic.so{margin:0}
+.mt{margin-top:12px}
 /* Só o meio rola: a página fica parada, então o cabeçalho e a barra do fundo não acompanham o "esticar" do iPhone */
 #rolagem{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
 body.semnav #rolagem{padding-bottom:0}
@@ -57,12 +63,14 @@ nav button{flex:1;border:0;background:none;padding:8px 4px 7px;font-size:12px;co
 nav button svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 nav button.on{color:var(--acc-txt);font-weight:500}
 button,select,input,textarea{font:inherit;color:inherit}
-/* Botões: principal = contorno no acento; secundário = texto neutro; perigo = texto vermelho */
-.btn{border:1px solid var(--acc);border-radius:8px;padding:12px 14px;background:transparent;color:var(--acc-txt);font-weight:500;min-height:44px}
-.btn:active{background:rgba(145,132,217,.18)}
-.btn.sec{background:var(--card);color:var(--txt);border-color:var(--ctl)}
+/* Botões: principal = preenchido no acento; .cont = contorno no acento; .sec = neutro; .per = perigo */
+.btn{border:1px solid var(--acc);border-radius:8px;padding:12px 14px;background:var(--acc);color:#15131F;font-weight:600;min-height:44px}
+.btn:active{background:#7C6FC8}
+.btn.cont{background:transparent;color:var(--acc-txt);font-weight:500}
+.btn.cont:active{background:rgba(145,132,217,.18)}
+.btn.sec{background:var(--card);color:var(--txt);border-color:var(--ctl);font-weight:500}
 .btn.sec:active{background:#2E303D}
-.btn.per{background:var(--card);color:var(--err);border-color:var(--ctl)}
+.btn.per{background:var(--card);color:var(--err);border-color:var(--ctl);font-weight:500}
 .btn:disabled{opacity:.45}
 .link-per{display:block;margin:8px auto 0;border:0;background:none;color:var(--err);font-size:14px;min-height:44px;padding:0 12px}
 .row{display:flex;gap:8px;flex-wrap:wrap}
@@ -81,11 +89,15 @@ button,select,input,textarea{font:inherit;color:inherit}
 .d b{color:var(--dest);font-variant-numeric:tabular-nums}
 .rodape{display:flex;align-items:center;margin:6px 0 2px;gap:6px 8px;flex-wrap:wrap}
 .aviso{font-size:12.5px;color:var(--err);margin-top:4px}
+.aviso .ic{width:14px;height:14px;margin-right:5px;vertical-align:-2px}
+.d .ic,.sub .ic{width:14px;height:14px;margin-right:5px;vertical-align:-2px}
 .aviso.am{color:var(--warn)}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:2px 12px 8px;margin:0 -12px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
 .chips button{flex:none;border:1px solid var(--ctl);background:var(--card);border-radius:6px;padding:6px 12px;font-size:13px;min-height:40px;white-space:nowrap}
 .chips button.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
+.chips .chip-sel{flex:none;width:auto;max-width:240px;min-height:40px;padding:6px 10px;font-size:13px;border-radius:6px;border-color:var(--ctl)}
+.chips .chip-sel.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
 input[type=text],input[type=email],input[type=password],input[type=search],input[type=date],input[type=number],input[type=month],select,textarea{width:100%;border:1px solid var(--ctl);border-radius:8px;padding:10px 12px;background:var(--card);min-height:44px;caret-color:var(--acc)}
 input:focus-visible,select:focus-visible,textarea:focus-visible{border-color:var(--acc);outline-offset:0}
 ::placeholder{color:var(--mut)}
@@ -122,7 +134,15 @@ label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
   padding:10px 14px calc(16px + env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
 .sheet h2{margin:0 0 8px;font-size:17px;font-weight:500;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;line-height:1.3}
 .sheet h2 span{padding-top:4px;overflow-wrap:anywhere}
-.sheet h2 button{border:0;background:none;font-size:26px;line-height:1;width:44px;height:44px;margin:-6px -10px -6px 0;color:var(--mut)}
+.sheet h2 button{flex:none;border:0;background:none;width:44px;height:44px;margin:-6px -10px -6px 0;color:var(--mut);display:inline-flex;align-items:center;justify-content:center;border-radius:8px}
+.sheet h2 button .ic{width:22px;height:22px;margin:0}
+.pd-texto{white-space:pre-line;margin:0 0 4px}
+/* Editor: Salvar sempre à vista no rodapé */
+#sheet>.ed{padding-bottom:0}
+#edBotoes{position:sticky;bottom:0;z-index:3;background:var(--bg);border-top:1px solid var(--lin);
+  margin:16px -14px 0;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
+#edBotoes .btn{flex:1}
+#edSalvar{flex:2}
 .foto{width:100%;border-radius:8px;margin:6px 0;display:block;background:var(--sub);min-height:60px;cursor:zoom-in}
 .foto.zoom{position:fixed;inset:0;z-index:40;width:100%;height:100%;margin:0;border-radius:0;object-fit:contain;background:#0A0B12;cursor:zoom-out}
 .dica-foto{font-size:12px;color:var(--mut);margin:-2px 0 4px}
@@ -136,9 +156,11 @@ label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
 .acoes .btn{width:100%;text-align:center;padding:10px 12px;min-height:44px;font-size:15px}
 .proc .acoes{flex-direction:row;flex-wrap:wrap;margin:8px 0 0}
 .proc .acoes .btn{width:auto;flex:1 1 auto;font-size:13.5px;padding:8px 10px;min-height:44px;text-align:center}
-.etapa{display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:3px 10px;font-size:12.5px;font-weight:500;color:#F3F5FE;white-space:nowrap}
+/* Etapa: texto com um ponto na cor da etapa (sem caixa colorida) */
+.etapa{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500;color:var(--txt);white-space:nowrap}
+.etapa::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--c,var(--mut));flex:none}
 .com{font-size:12.5px;color:var(--mut)}
-.tag{display:inline-flex;align-items:center;gap:4px;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:500;background:var(--err-bg);color:#F4B4B4;margin-left:4px}
+.tag{display:inline-flex;align-items:center;gap:4px;border-radius:4px;padding:2px 7px;font-size:12px;font-weight:500;background:var(--err-bg);color:#F4B4B4;margin-left:4px}
 .tag svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .tag.am{background:var(--warn-bg);color:var(--warn)}
 .ret{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--lin);font-size:14px}
@@ -166,13 +188,14 @@ nav .marca{display:none}
 /* Mensalidades */
 .mnav{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .mnav b{font-size:17px;text-align:center;flex:1}
-.mnav .btn{min-width:44px;min-height:44px;font-size:20px;line-height:1}
+.mnav .btn{min-width:44px;min-height:44px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+.mnav .btn .ic{margin:0;width:20px;height:20px}
 #mResumo:not(:empty){margin-top:10px}
 .mcont{display:flex;flex-wrap:wrap;gap:6px}
 .mfaltas{margin-top:8px;font-size:13.5px;color:var(--err)}
 .mfaltas a{color:var(--err)}
 .mbotoes{margin-top:12px}
-.mst{display:inline-block;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:500;background:var(--sub);color:var(--mut)}
+.mst{display:inline-block;border-radius:4px;padding:2px 7px;font-size:12px;font-weight:500;background:var(--sub);color:var(--mut)}
 .mst.chegou{background:#1E3A2B;color:var(--ok)}
 .mst.pendente{background:var(--warn-bg);color:var(--warn)}
 .mst.atrasada{background:var(--err-bg);color:#F4B4B4}
@@ -248,7 +271,7 @@ input[type=month]::-webkit-date-and-time-value{text-align:left}
 .credor:first-child{border-top:0}
 .credor .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
 .credor .btn{flex:none}
-#cLista{max-height:440px;overflow:auto;margin-top:8px}
+#crLista{max-height:440px;overflow:auto;margin-top:8px}
 .dica-credor{font-size:12.5px;color:var(--mut);margin-top:4px}
 .dica-credor b{color:var(--txt);font-weight:500}
 button.link{border:0;background:none;color:var(--acc-txt);padding:0 2px;font:inherit;text-decoration:underline;cursor:pointer}
@@ -270,6 +293,12 @@ body.combarra #toast{bottom:calc(136px + env(safe-area-inset-bottom))} /* não c
 .centro{max-width:420px;margin:8vh auto 0}
 code{color:var(--acc-claro)}
 
+/* Celular: pessoa da equipe em duas linhas (nome e e-mail inteiros em cima) */
+@media (max-width:599px){
+  .pessoa .c{flex-basis:100%}
+  .pessoa select{flex:1;width:auto}
+}
+
 /* ===================== Computador (tela larga) ===================== */
 @media (min-width:1000px){
   nav button .badge{position:static;margin-left:auto}
@@ -281,11 +310,13 @@ code{color:var(--acc-claro)}
   main{max-width:1480px;padding:20px 28px 40px}
   .centro{margin-top:12vh}
   .btn{cursor:pointer}
-  .btn:hover{background:rgba(145,132,217,.12)}
-  .btn.sec:hover,.btn.per:hover{background:#2A2C3A}
+  .btn:hover{background:#A497E6;border-color:#A497E6}
+  .btn.cont:hover{background:rgba(145,132,217,.12);border-color:var(--acc)}
+  .btn.sec:hover,.btn.per:hover{background:#2A2C3A;border-color:var(--ctl)}
   /* Menu lateral */
   nav{top:0;right:auto;width:232px;flex-direction:column;gap:4px;border-top:0;border-right:1px solid var(--lin);padding:0 12px 16px}
-  nav .marca{display:block;padding:22px 10px 26px;font-size:17px;font-weight:600;line-height:1.25;color:var(--txt)}
+  nav .marca{display:block;padding:22px 10px 26px;font-size:16px;font-weight:600;line-height:1.25;color:var(--txt)}
+  nav .marca small{display:block;font-size:12px;font-weight:400;color:var(--mut);margin-bottom:2px}
   nav button{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;padding:10px 12px;font-size:15px;border-radius:8px;color:var(--txt);min-height:44px;cursor:pointer}
   nav button:hover{background:#2A2C3A}
   nav button.on{background:var(--acc-tint);color:var(--acc-claro)}
@@ -329,7 +360,8 @@ code{color:var(--acc-claro)}
   .sheet{justify-content:flex-end;align-items:stretch}
   .sheet>div::before{display:none}
   #sheet>.ed{display:flex;padding:0;width:auto;max-width:96vw;max-height:none;height:100%;border-radius:0;overflow:hidden}
-  .ed-main{width:500px;max-width:100%;overflow:auto;padding:18px 22px 24px}
+  .ed-main{width:500px;max-width:100%;overflow:auto;padding:18px 22px 0}
+  #edBotoes{bottom:0;margin:16px -22px 0;padding:12px 22px}
   .ed-lado{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:min(52vw,760px);background:#0E0F18;border-right:1px solid var(--lin);padding:16px}
   .ed-lado .foto{width:auto;max-width:100%;max-height:calc(100vh - 64px);object-fit:contain;margin:0}
   .ed-lado .foto.zoom{width:100%;max-height:none}
@@ -354,6 +386,20 @@ code{color:var(--acc-claro)}
 </style>
 </head>
 <body class="semnav">
+<!-- Ícones do app (usados com <svg class="ic"><use href="#i-nome"/></svg>) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-mais" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-ant" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-prox" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-moeda" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5C14 8.6 13.1 8 12 8c-1.4 0-2.5.8-2.5 2s1 1.6 2.5 2 2.5.9 2.5 2-1.1 2-2.5 2c-1.1 0-2-.6-2.5-1.5M12 6.5V8M12 16v1.5"/></symbol>
+  <symbol id="i-nota" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6"/></symbol>
+  <symbol id="i-desfazer" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-enviar" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 15v4h14v-4"/></symbol>
+</svg>
 <header><h1 id="hTitulo">Protocolo de Pagamento</h1><small id="hInfo"></small>
   <button class="hbtn" id="bBusca" aria-label="Buscar" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
 </header>
@@ -375,7 +421,7 @@ code{color:var(--acc-claro)}
         <div class="senha"><input type="password" id="lSenha" autocomplete="current-password" required>
           <button type="button" id="bVerSenha" aria-label="Mostrar senha" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
         <div id="lErro" class="aviso" role="alert"></div>
-        <div class="row" style="margin-top:12px"><button class="btn" id="bEntrar">Entrar</button></div>
+        <div class="row mt"><button class="btn" id="bEntrar">Entrar</button></div>
       </form>
       <p class="muted">Não tem acesso ou esqueceu a senha? Fale com quem administra o app.</p>
     </div>
@@ -385,11 +431,11 @@ code{color:var(--acc-claro)}
   <section id="telaNome" class="centro" hidden>
     <div class="card">
       <b>Como você se chama?</b>
-      <p class="muted">Seu nome aparece para a equipe em quem lançou e em quem moveu cada processo. Preencha para começar a usar o app.</p>
+      <p class="muted">A equipe vê seu nome em quem lançou e em quem moveu cada processo.</p>
       <form id="fNome">
         <label for="nNome">Nome e sobrenome</label><input type="text" id="nNome" autocomplete="name" autocapitalize="words" maxlength="60" required aria-describedby="nErro">
         <div id="nErro" class="aviso" role="alert"></div>
-        <div class="row" style="margin-top:12px"><button class="btn" id="bNome">Continuar</button>
+        <div class="row mt"><button class="btn" id="bNome">Continuar</button>
           <button type="button" class="btn per" id="bNomeSair">Sair</button></div>
       </form>
     </div>
@@ -398,17 +444,17 @@ code{color:var(--acc-claro)}
   <!-- PROCESSOS -->
   <section class="tab" id="tab-processos">
     <div class="card" id="boxLancar">
-      <div class="row"><button class="btn" id="bAdd">＋ Adicionar capas (fotos)</button></div>
+      <div class="row"><button class="btn" id="bAdd"><svg class="ic" aria-hidden="true"><use href="#i-camera"/></svg>Adicionar capas</button></div>
       <div class="lanc-sub">
-        <label class="check"><input type="checkbox" id="chkDiarias"> Lançar como "Diárias"</label>
-        <button class="btn sec" id="bManual">Lançar manual</button>
+        <label class="check"><input type="checkbox" id="chkDiarias"> São diárias</label>
+        <button class="btn sec" id="bManual">Preencher à mão</button>
       </div>
       <span class="so-pc dica-arrastar">ou arraste as fotos para esta janela</span>
       <input type="file" id="fotos" accept="image/*" multiple hidden>
     </div>
     <div class="card muted" id="boxSetor" hidden></div>
     <input type="search" id="pBusca" aria-label="Buscar processos" placeholder="Buscar credor, empenho, referente…" hidden>
-    <div class="chips" id="pChips" role="group" aria-label="Filtros" style="margin-top:8px"></div>
+    <div class="chips mt" id="pChips" role="group" aria-label="Filtros"></div>
     <div id="pResumo"></div>
     <div id="pLista"></div>
   </section>
@@ -417,14 +463,14 @@ code{color:var(--acc-claro)}
   <section class="tab" id="tab-mensais">
     <div class="card mtopo">
       <div class="mnav">
-        <button class="btn sec peq" id="mAnt" aria-label="Mês anterior">‹</button>
+        <button class="btn sec peq" id="mAnt" aria-label="Mês anterior"><svg class="ic" aria-hidden="true"><use href="#i-ant"/></svg></button>
         <b id="mMes"></b>
-        <button class="btn sec peq" id="mProx" aria-label="Próximo mês">›</button>
+        <button class="btn sec peq" id="mProx" aria-label="Próximo mês"><svg class="ic" aria-hidden="true"><use href="#i-prox"/></svg></button>
       </div>
       <div id="mResumo"></div>
       <div class="row mbotoes">
-        <button class="btn" id="bNovaMensal">＋ Nova mensalidade</button>
-        <button class="btn sec peq" id="mHoje">Voltar ao mês atual</button>
+        <button class="btn" id="bNovaMensal"><svg class="ic" aria-hidden="true"><use href="#i-mais"/></svg>Nova mensalidade</button>
+        <button class="btn sec peq" id="mHoje">Mês atual</button>
       </div>
     </div>
     <div class="card" id="mForm" hidden>
@@ -455,16 +501,15 @@ code{color:var(--acc-claro)}
     <div id="mLista"></div>
   </section>
 
-  <!-- LISTA (PDF) -->
+  <!-- CERTIDÕES -->
   <section class="tab" id="tab-certidoes">
     <div class="card mtopo">
       <div id="cResumo"></div>
       <div id="cBotoes">
         <div class="row">
-          <button class="btn" id="bCertPdf">＋ Enviar PDFs</button>
-          <button class="btn sec" id="bCertManual">Cadastrar sem PDF</button>
+          <button class="btn" id="bCertPdf"><svg class="ic" aria-hidden="true"><use href="#i-enviar"/></svg>Enviar PDFs</button>
+          <button class="btn sec" id="bCertManual">Cadastrar à mão</button>
         </div>
-        <div class="dica-campo">O app lê o tipo, a validade e o CNPJ de cada PDF aqui no aparelho. Confira antes de salvar.</div>
         <input type="file" id="cArq" accept="application/pdf,.pdf" multiple hidden>
       </div>
       <div class="clendo" id="cLendo" role="status" hidden></div>
@@ -474,27 +519,27 @@ code{color:var(--acc-claro)}
     <input type="search" id="cBusca" aria-label="Buscar credor" placeholder="Buscar credor…" hidden>
     <div class="card" id="cCal">
       <div class="mnav">
-        <button class="btn sec peq" id="cAnt" aria-label="Mês anterior">‹</button>
+        <button class="btn sec peq" id="cAnt" aria-label="Mês anterior"><svg class="ic" aria-hidden="true"><use href="#i-ant"/></svg></button>
         <b id="cMes"></b>
-        <button class="btn sec peq" id="cProx" aria-label="Próximo mês">›</button>
+        <button class="btn sec peq" id="cProx" aria-label="Próximo mês"><svg class="ic" aria-hidden="true"><use href="#i-prox"/></svg></button>
       </div>
       <div class="cgrade" id="cGrade"></div>
-      <button class="btn sec peq" id="cHoje">Voltar ao mês atual</button>
+      <button class="btn sec peq" id="cHoje">Mês atual</button>
     </div>
     <div id="cLista"></div>
   </section>
 
+  <!-- RELATÓRIO (PDF) -->
   <section class="tab" id="tab-lista">
     <div class="card">
-      <label for="titulo" style="margin-top:0">Título da lista</label>
+      <label for="titulo" style="margin-top:0">Título do PDF</label>
       <input type="text" id="titulo" value="Pagamento">
-      <p class="muted" style="margin-bottom:0">Marque os processos que entram na lista. O PDF sai agrupado por credor, como abaixo.</p>
     </div>
     <input type="search" id="lBusca" aria-label="Buscar na lista" placeholder="Buscar credor, empenho, referente…" hidden>
-    <div class="chips" id="lChips" role="group" aria-label="Filtros" style="margin-top:8px"></div>
+    <div class="chips mt" id="lChips" role="group" aria-label="Filtros"></div>
     <div class="row" style="margin-bottom:4px">
-      <button class="btn sec peq" id="bSelVis">Marcar visíveis</button>
-      <button class="btn sec peq" id="bLimpar">Limpar seleção</button>
+      <button class="btn sec peq" id="bSelVis">Marcar todos</button>
+      <button class="btn sec peq" id="bLimpar">Desmarcar todos</button>
     </div>
     <div id="lLista"></div>
     <div class="barra" id="barra" hidden>
@@ -508,27 +553,26 @@ code{color:var(--acc-claro)}
     <div class="card">
       <b>Sua conta</b>
       <p class="muted" id="aEmail"></p>
-      <label for="aNome">Seu nome (aparece em quem lançou e em quem moveu cada etapa)</label>
+      <label for="aNome">Seu nome</label>
       <input type="text" id="aNome" autocomplete="name">
-      <div class="row" style="margin-top:10px"><button class="btn" id="bSalvarNome">Salvar nome</button></div>
+      <div class="row mt"><button class="btn sec" id="bSalvarNome">Salvar nome</button></div>
     </div>
     <div class="card" id="boxPush">
       <b>Notificações neste aparelho</b>
       <p class="muted" id="pushEstado"></p>
       <div id="pushAvisos"></div>
       <div id="pushErro" class="aviso" role="alert"></div>
-      <div class="row" style="margin-top:10px"><button class="btn" id="bPushAtivar" hidden>Ativar notificações</button><button class="btn sec" id="bPushTeste" hidden>Enviar teste</button><button class="btn sec" id="bPushDesativar" hidden>Desativar</button></div>
+      <div class="row mt"><button class="btn" id="bPushAtivar" hidden>Ativar notificações</button><button class="btn sec" id="bPushTeste" hidden>Enviar teste</button><button class="btn sec" id="bPushDesativar" hidden>Desativar</button></div>
     </div>
     <div class="card" id="boxAdmin" hidden>
-      <div class="titulo-box"><b>Equipe (administrador)</b><span class="tag am" id="aPend" hidden></span></div>
-      <p class="muted">Defina o setor de cada pessoa. Sem setor, a pessoa só visualiza. Para cadastrar alguém novo: painel do Supabase → Authentication → Users → Add user.</p>
+      <div class="titulo-box"><b>Equipe</b><span class="tag am" id="aPend" hidden></span></div>
+      <p class="muted">Sem setor, a pessoa só consulta. Contas novas: Supabase → Authentication → Users.</p>
       <div id="aEquipe"></div>
     </div>
     <div class="card" id="boxCredores">
       <div class="titulo-box"><b>Credores cadastrados</b><span class="muted" id="cTotal"></span></div>
-      <p class="muted">A leitura das capas usa estes nomes, para o mesmo credor sair sempre escrito igual. Credor novo entra sozinho na lista quando um processo é lido ou salvo.</p>
-      <input type="search" id="cBusca" placeholder="Buscar credor…" aria-label="Buscar credor">
-      <div id="cLista"></div>
+      <input type="search" class="mt" id="crBusca" placeholder="Buscar credor…" aria-label="Buscar credor">
+      <div id="crLista"></div>
     </div>
     <div class="card">
       <b>Alertas</b>
@@ -538,38 +582,36 @@ code{color:var(--acc-claro)}
         <option value="7">7 dias</option><option value="10">10 dias</option><option value="15">15 dias</option>
       </select>
     </div>
-    <div class="card">
+    <div class="card" id="boxModelo" hidden>
       <b>Leitura das capas</b>
-      <p class="muted">As fotos são lidas no servidor pela API do Claude; a chave fica guardada lá, não no celular.</p>
-      <label for="modelo">Modelo do Claude (Opus é o mais preciso)</label>
+      <label for="modelo">Modelo usado neste aparelho</label>
       <select id="modelo">
-        <option value="claude-opus-5-5">Opus 5.5 (padrão) · ≈ US$ 0,03/capa</option>
-        <option value="claude-sonnet-5-5">Sonnet 5.5 · ≈ US$ 0,01/capa</option>
-        <option value="claude-haiku-5-5">Haiku 5.5 · ≈ US$ 0,001/capa</option>
+        <option value="claude-opus-5-5">Opus 5.5 (mais preciso)</option>
+        <option value="claude-sonnet-5-5">Sonnet 5.5</option>
+        <option value="claude-haiku-5-5">Haiku 5.5 (mais econômico)</option>
       </select>
     </div>
     <div class="card">
       <b>Dados</b>
-      <p class="muted">Os processos ficam no servidor e são os mesmos para toda a equipe.</p>
-      <div class="row">
+      <div class="row mt">
         <button class="btn sec" id="bExport">Exportar planilha (CSV)</button>
         <button class="btn sec" id="bImport">Importar backup antigo</button>
       </div>
-      <div class="row" style="margin-top:8px" id="boxLocal" hidden>
+      <div class="row mt" id="boxLocal" hidden>
         <button class="btn sec" id="bLocal"></button>
       </div>
       <input type="file" id="fImport" accept="application/json,.json" hidden>
     </div>
-    <div class="card">
+    <div class="card" id="boxInstalar" hidden>
       <b>Instalar no iPhone</b>
-      <p class="muted">Abra este endereço no Safari → botão Compartilhar → "Adicionar à Tela de Início".</p>
+      <p class="muted">No Safari: Compartilhar → Adicionar à Tela de Início.</p>
     </div>
     <div class="row" style="margin:18px 0 4px"><button class="btn per" id="bSair">Sair da conta</button></div>
   </section>
 </main></div>
 
 <nav id="nav" hidden>
-  <div class="marca">Protocolo<br>de Pagamento</div>
+  <div class="marca"><small>Prefeitura de Maracaçumé</small>Protocolo de Pagamento</div>
   <button data-tab="processos" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>Processos</button>
   <button data-tab="mensais"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 15l2 2 4-4"/></svg>Mensais<span class="badge" id="navMensais" hidden></span></button>
   <button data-tab="certidoes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8.5 15l2.5 2.5 4.5-5"/></svg>Certidões<span class="badge" id="navCert" hidden></span></button>
@@ -581,7 +623,7 @@ code{color:var(--acc-claro)}
 <div class="sheet" id="sheet"><div class="ed">
   <div class="ed-lado" id="edLado" hidden></div><!-- no computador, a foto da capa fica aqui, ao lado dos campos -->
   <div class="ed-main">
-  <h2><span id="edTit">Processo</span><button id="edX" aria-label="Fechar">×</button></h2>
+  <h2><span id="edTit">Processo</span><button id="edX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
   <div id="edEtapa"></div>
   <div id="edAcoes" class="acoes"></div>
   <div id="edErro" class="aviso"></div>
@@ -605,18 +647,18 @@ code{color:var(--acc-claro)}
   <div id="edChecagem"></div>
   <div id="edRet"></div>
   <div id="edMensal"></div>
-  <div class="row" style="margin-top:14px" id="edBotoes">
-    <button class="btn" id="edSalvar">Salvar</button>
-    <button class="btn sec" id="edReler" hidden>Ler de novo</button>
-  </div>
   <button class="link-per" id="edExcluir">Excluir processo…</button>
-  <div id="edInfo" class="muted" style="margin-top:12px"></div>
+  <div id="edInfo" class="muted mt"></div>
+  <div class="row" id="edBotoes">
+    <button class="btn sec" id="edReler" hidden>Ler de novo</button>
+    <button class="btn" id="edSalvar">Salvar</button>
+  </div>
   </div>
 </div></div>
 
 <!-- MOVER PROCESSO (botões de etapa) -->
 <div class="sheet" id="mover" style="z-index:25"><div>
-  <h2><span id="mvTit">Mover processo</span><button id="mvX" aria-label="Fechar">×</button></h2>
+  <h2><span id="mvTit">Mover processo</span><button id="mvX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
   <p class="muted" id="mvDesc"></p>
   <div id="mvBoxForma" hidden>
     <label for="mvForma">Como foi encaminhado</label>
@@ -625,17 +667,25 @@ code{color:var(--acc-claro)}
   <div id="mvBoxData" hidden><label for="mvData">Data do pagamento</label><input type="date" id="mvData"></div>
   <label id="mvLblObs" for="mvObs">Observação (opcional)</label><textarea id="mvObs" rows="3"></textarea>
   <div id="mvErro" class="aviso"></div>
-  <div class="row" style="margin-top:12px"><button class="btn" id="mvOk">Confirmar</button></div>
+  <div class="row mt"><button class="btn" id="mvOk">Confirmar</button></div>
+</div></div>
+<!-- PERGUNTA (no lugar do prompt/confirm do navegador) -->
+<div class="sheet" id="pedido" style="z-index:30" role="dialog" aria-modal="true" aria-labelledby="pdTit"><div>
+  <h2><span id="pdTit"></span><button id="pdX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
+  <p class="muted pd-texto" id="pdTexto"></p>
+  <div id="pdCampo"><label for="pdValor" id="pdRot"></label><input type="text" id="pdValor" autocomplete="off"></div>
+  <div id="pdErro" class="aviso" role="alert"></div>
+  <div class="row mt"><button class="btn sec" id="pdCanc">Cancelar</button><button class="btn" id="pdOk">OK</button></div>
 </div></div>
 <div class="sheet" id="credSel" style="z-index:26" role="dialog" aria-modal="true" aria-labelledby="csTit"><div>
-  <h2><span id="csTit">Escolher credor</span><button id="csX" aria-label="Fechar">×</button></h2>
+  <h2><span id="csTit">Escolher credor</span><button id="csX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
   <input type="search" id="csBusca" placeholder="Buscar ou digitar um nome novo…" aria-label="Buscar credor" autocomplete="off">
   <div id="csNovo"></div>
   <div id="csErro" class="aviso" role="alert"></div>
   <div id="csLista"></div>
 </div></div>
 <div id="toast" role="status"></div>
-<div id="solte" hidden><div>Solte as fotos para lançar as capas<small>Para Diárias, marque "Lançar como Diárias" antes de soltar.</small></div></div>
+<div id="solte" hidden><div>Solte as fotos para lançar as capas<small>Para diárias, marque "São diárias" antes de soltar.</small></div></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>

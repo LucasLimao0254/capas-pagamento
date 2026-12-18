@@ -200,9 +200,56 @@ nav .marca{display:none}
 .mst.pendente{background:var(--warn-bg);color:var(--warn)}
 .mst.atrasada{background:var(--err-bg);color:#F4B4B4}
 .mst.futura{background:var(--acc-tint);color:var(--acc-claro)}
-.proc.mensal{cursor:default}
-.proc.mensal.atrasada{box-shadow:0 0 0 1px #C25C63}
-.proc.mensal .d{margin-top:4px}
+.mst.solicitada{background:#1D3346;color:#9CCBF0}
+.mst .ic{width:13px;height:13px;margin-right:4px;vertical-align:-2px}
+/* Grade credor × meses */
+.mgrd{padding:0 0 12px;overflow-x:auto}
+.mtab{width:100%;border-collapse:collapse;table-layout:fixed}
+.mtab th,.mtab td{padding:0;text-align:center}
+.mtab col.mm{width:64px}
+.mtab thead th{font-size:12px;font-weight:500;color:var(--mut);padding:10px 0 6px;line-height:1.15}
+.mtab thead th small{display:block;font-size:10.5px;font-weight:400}
+.mtab thead th.hoje{color:var(--acc-txt)}
+.mtab thead th.mcol{text-align:left;padding-left:12px}
+.mtab tbody tr{border-top:1px solid var(--sub)}
+.mtab tbody th{text-align:left;font-weight:400;padding:0 6px 0 12px}
+.mnome{display:block;width:100%;min-height:48px;padding:6px 0;border:0;background:none;color:var(--txt);text-align:left;font:inherit;cursor:pointer}
+.mnome span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:14.5px;font-weight:500;line-height:1.2;overflow-wrap:anywhere}
+.mnome small{display:block;font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mtab tr.mgrp th{padding:12px 12px 0;text-align:left;font-size:14.5px;font-weight:600;color:var(--txt)}
+.mgtit{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mgtit .btn{flex:none;min-height:40px;padding:6px 12px;font-size:13.5px}
+.mtab tr.mgrp small{display:block;font-size:12px;font-weight:400;color:var(--mut)}
+.mtab tr.mgrp small b{font-weight:500;color:var(--err)}
+.mtab tbody.mg tr:not(.mgrp){border-top:0}
+.mtab tbody.mg tr:last-child th,.mtab tbody.mg tr:last-child td{padding-bottom:6px}
+.mnome.sub{min-height:44px;padding-left:12px;border-left:2px solid var(--sub)}
+.mnome.sub span{font-size:14px}
+.mc{width:30px;height:30px;margin:0 auto;display:flex;align-items:center;justify-content:center;border-radius:7px;border:1px solid transparent;
+  background:none;color:var(--mut);font-size:15px;font-weight:700;line-height:1;padding:0;cursor:pointer}
+.mc .ic{margin:0;width:17px;height:17px;stroke-width:2.4}
+.mc.chegou{background:#1E3A2B;color:var(--ok)}
+.mc.chegou.dif{background:var(--warn-bg);color:var(--warn)}
+.mc.atrasada{background:var(--err-bg);color:#F4B4B4}
+.mc.pendente{border:1.5px dashed var(--warn)}
+.mc.futura{border:1.5px dashed var(--lin)}
+.mc.dispensada{background:var(--sub)}
+.mc.solicitada{background:#1D3346;color:#9CCBF0}
+.mc.solicitada .ic{width:18px;height:18px;stroke-width:2}
+.mc.sel{outline:2px solid var(--acc);outline-offset:2px}
+.mleg{display:flex;flex-wrap:wrap;gap:6px 14px;padding:10px 12px 0;font-size:12px;color:var(--mut);border-top:1px solid var(--sub)}
+.mleg span{display:inline-flex;align-items:center;gap:6px}
+.mleg .mc{width:18px;height:18px;margin:0;border-radius:4px;cursor:default;font-size:11px}
+.mleg .mc .ic{width:12px;height:12px}
+#mDet{scroll-margin:12px 0 96px}
+#mDet .t{align-items:flex-start}
+#mDet .t span:nth-child(2){white-space:nowrap;font-variant-numeric:tabular-nums}
+#mDet .fechar{flex:none;width:44px;height:44px;margin:-10px -10px -10px 0;border:0;background:none;color:var(--mut);display:flex;align-items:center;justify-content:center;cursor:pointer}
+#mDet .fechar .ic{margin:0;width:20px;height:20px}
+#mDet h3{margin:12px 0 0;font-size:14px;font-weight:600}
+#mDet .d{margin-top:4px}
+#mDet .acoes{flex-direction:row;flex-wrap:wrap;margin:12px 0 0}
+#mDet .acoes .btn{width:auto;flex:1 1 auto;font-size:13.5px;padding:8px 10px}
 .mvinc{margin-top:8px}
 .mvinc select{width:100%}
 .mvbot{display:flex;gap:8px;margin-top:8px}
@@ -211,11 +258,7 @@ nav .marca{display:none}
 nav button{position:relative}
 .badge{position:absolute;top:3px;left:calc(50% + 6px);min-width:18px;padding:0 5px;border-radius:9px;background:#C25C63;color:#fff;font-size:11px;line-height:18px;font-weight:600;text-align:center}
 /* "É mensal?" no processo novo */
-.pmensal{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--acc-tint);font-size:13.5px;color:var(--acc-claro)}
-.pmensal span{flex:1 1 160px}
-.pmensal .btn{min-height:36px;padding:6px 14px;font-size:13.5px}
-.ed-mensal{margin-top:14px;padding:10px 12px;border-radius:8px;background:var(--acc-tint);font-size:14px}
-.ed-mensal .row{margin-top:8px}
+.ed-mensal{margin-top:14px;padding:10px 12px;border-radius:8px;font-size:14px}
 .ed-mensal.ok{background:var(--sub)}
 .ed-mensal .mst{margin-right:4px}
 /* Certidões */
@@ -302,6 +345,8 @@ code{color:var(--acc-claro)}
 /* ===================== Computador (tela larga) ===================== */
 @media (min-width:1000px){
   nav button .badge{position:static;margin-left:auto}
+  .mtab col.mm{width:50px}
+  .mnome:hover span{color:var(--acc-txt)}
   .so-pc{display:inline}
   #rolagem{padding-bottom:0}
   body:not(.semnav){padding-left:232px}
@@ -390,6 +435,8 @@ code{color:var(--acc-claro)}
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-mais" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-solicitada" viewBox="0 0 24 24"><path d="M3 7.5V17a2 2 0 0 0 2 2h9M3 7.5A1.5 1.5 0 0 1 4.5 6h15A1.5 1.5 0 0 1 21 7.5V12M3 7.5l9 6 9-6M17 15.5h5M19.5 13l2.5 2.5-2.5 2.5"/></symbol>
   <symbol id="i-ant" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="i-prox" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
@@ -494,11 +541,13 @@ code{color:var(--acc-claro)}
       <div class="aviso" id="mErro" role="alert"></div>
       <div class="row">
         <button class="btn" id="mSalvar">Salvar</button>
+        <button class="btn cont" id="mSalvarOutro">Salvar e cadastrar outro contrato</button>
         <button class="btn sec" id="mCancelar">Cancelar</button>
         <button class="btn per" id="mExcluir">Excluir</button>
       </div>
     </div>
     <div id="mLista"></div>
+    <div class="card" id="mDet" hidden></div>
   </section>
 
   <!-- CERTIDÕES -->
@@ -590,6 +639,16 @@ code{color:var(--acc-claro)}
         <option value="claude-sonnet-5-5">Sonnet 5.5</option>
         <option value="claude-haiku-5-5">Haiku 5.5 (mais econômico)</option>
       </select>
+    </div>
+    <div class="card" id="boxMensImp" hidden>
+      <b>Importar mensalidades</b>
+      <p class="muted">Cadastra várias mensalidades de uma vez a partir de um arquivo JSON. Baixe o modelo para ver os campos. Credor + contrato já cadastrado é pulado.</p>
+      <div class="row mt">
+        <button class="btn sec" id="bMensImp">Importar arquivo JSON</button>
+        <button class="btn sec" id="bMensModelo">Baixar modelo</button>
+      </div>
+      <input type="file" id="fMensImp" accept="application/json,.json" hidden>
+      <div class="aviso" id="mImpMsg" role="alert" style="white-space:pre-line"></div>
     </div>
     <div class="card">
       <b>Dados</b>

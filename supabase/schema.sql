@@ -467,7 +467,8 @@ do $$ begin alter publication supabase_realtime add table public.credores; excep
 -- ============ Mensalidades (processos que devem chegar todo mês) ============
 -- Cada mensalidade é um credor + nº do contrato (em branco = qualquer processo do credor).
 -- O app considera que a do mês chegou quando entra no mês um processo desse credor com esse contrato no Referente.
--- mensais_meses guarda as exceções de um mês: dispensada (não é devida) ou processo vinculado à mão.
+-- mensais_meses guarda as exceções de um mês: dispensada (não é devida), processo vinculado à mão
+-- ou solicitada (a fatura foi pedida à empresa e ainda não chegou; some da conta de atrasadas).
 create table if not exists public.mensais (
   id                bigint generated always as identity primary key,
   credor            text not null,
@@ -487,12 +488,18 @@ create table if not exists public.mensais_meses (
   mes         date not null,
   processo_id uuid references public.processos(id) on delete cascade,
   dispensada  boolean not null default false,
+  solicitada  boolean not null default false,
   motivo      text not null default '',
   por_nome    text,
   em          timestamptz not null default now(),
-  primary key (mensal_id, mes),
-  check (dispensada <> (processo_id is not null))
+  primary key (mensal_id, mes)
 );
+-- Cada linha é uma coisa só: dispensada, processo vinculado ou solicitada
+alter table public.mensais_meses add column if not exists solicitada boolean not null default false;
+alter table public.mensais_meses drop constraint if exists mensais_meses_check;
+alter table public.mensais_meses drop constraint if exists mensais_meses_uma_situacao;
+alter table public.mensais_meses add constraint mensais_meses_uma_situacao
+  check (dispensada::int + (processo_id is not null)::int + solicitada::int = 1);
 create unique index if not exists mensais_meses_processo_idx on public.mensais_meses (processo_id) where processo_id is not null;
 
 create or replace function public.pode_mensais() returns boolean
@@ -846,6 +853,7 @@ end $$;
 -- Mensalidades do mês que já passaram do dia combinado sem processo (mesma regra da aba Mensais):
 -- o mês do processo é o da data de recebimento (sem ela, o do lançamento); as mensalidades de contrato mais
 -- específico escolhem primeiro e cada processo conta para uma só mensalidade.
+-- A solicitada continua disputando o processo do mês, mas não entra como atrasada.
 create or replace function public.mensais_atrasadas(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
 returns setof public.mensais language plpgsql stable security definer set search_path = public as $$
 declare
@@ -855,7 +863,7 @@ declare
 begin
   for m in select x.* from mensais x
            where x.inicio <= v_mes and (x.fim is null or x.fim >= v_mes)
-             and not exists (select 1 from mensais_meses e where e.mensal_id = x.id and e.mes = v_mes)
+             and not exists (select 1 from mensais_meses e where e.mensal_id = x.id and e.mes = v_mes and not e.solicitada)
            order by btrim(tok_contrato(x.contrato)) = '', length(tok_contrato(x.contrato)) desc, x.id
   loop
     select p.id into v_pid from processos p
@@ -868,7 +876,8 @@ begin
     order by coalesce(p.data_recebimento, (p.criado_em at time zone 'America/Sao_Paulo')::date), p.criado_em
     limit 1;
     if v_pid is not null then usados := usados || v_pid;
-    elsif p_dia > v_mes + (least(m.dia, v_ultimo) - 1) then return next m;
+    elsif p_dia > v_mes + (least(m.dia, v_ultimo) - 1)
+      and not exists (select 1 from mensais_meses e where e.mensal_id = m.id and e.mes = v_mes and e.solicitada) then return next m;
     end if;
   end loop;
 end $$;

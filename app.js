@@ -85,7 +85,7 @@ let processos = new Map(); // id -> processo
 let perfis = new Map();    // id -> perfil
 let credores = new Map();  // id -> { id, nome } (nomes padronizados)
 let mensais = new Map();   // id -> mensalidade (credor + contrato que chega todo mês)
-let mensaisMeses = new Map(); // 'id|aaaa-mm' -> exceção do mês (dispensada ou processo vinculado)
+let mensaisMeses = new Map(); // 'id|aaaa-mm' -> exceção do mês (dispensada, processo vinculado ou fatura solicitada)
 let canal = null;
 const meuPerfil = () => (usuario && perfis.get(usuario.id)) || { setor: null, admin: false, nome: '' };
 const souAdmin = () => !!meuPerfil().admin;
@@ -114,11 +114,10 @@ async function carregarCredores() {
   atualizarListaCredores();
 }
 async function carregarMensais() {
-  const [a, b, c] = await Promise.all([sb.from('mensais').select('*').order('credor'), sb.from('mensais_meses').select('*'), sb.from('nao_mensais').select('processo_id')]);
+  const [a, b] = await Promise.all([sb.from('mensais').select('*').order('credor'), sb.from('mensais_meses').select('*')]);
   if (a.error || b.error) { console.warn('mensais', a.error || b.error); return; } // banco ainda sem a tabela
   mensais = new Map(a.data.map(m => [m.id, normMensal(m)]));
   mensaisMeses = new Map(b.data.map(x => [chaveMes(x.mensal_id, x.mes), x]));
-  if (c.error) console.warn('nao_mensais', c.error); else naoMensal = new Set(c.data.map(x => x.processo_id));
 }
 async function carregarTudo() {
   await Promise.all([carregarPerfis(), carregarCredores(), carregarMensais(), carregarCertidoes()]);
@@ -131,7 +130,6 @@ async function carregarTudo() {
   }
   processos = new Map(todos.map(p => [p.id, normalizar(p)]));
   podarSelecao(); render(); renderAjustes();
-  levarNaoMensalAoBanco();
   limparVazios();
 }
 // "Preencher à mão" grava o processo ao abrir o editor; se o app fechou antes de salvar, sobra um processo em branco.
@@ -177,10 +175,6 @@ function assinarTempoReal() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'certidoes' }, ev => {
       if (ev.eventType === 'DELETE') certidoes.delete(ev.old.id); else certidoes.set(ev.new.id, ev.new);
       idxCert = null; agendarRender();
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'nao_mensais' }, ev => {
-      if (ev.eventType === 'DELETE') naoMensal.delete(ev.old.processo_id); else naoMensal.add(ev.new.processo_id);
-      agendarRender();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'mensais_meses' }, ev => {
       if (ev.eventType === 'DELETE') mensaisMeses.delete(chaveMes(ev.old.mensal_id, ev.old.mes));
@@ -361,7 +355,7 @@ function renderProcessos() {
       depois = `<div class="d">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}${c.data_recebimento ? ' · recebido em ' + dataDia(c.data_recebimento) : ''}</div>
         <div class="d">Líq. ${fmt(c.valor_liquido)} · ISS ${c.iss_valor != null ? `<b>${fmt(c.iss_valor)}</b>` : '-'} · IRRF ${c.irrf_valor != null ? `<b>${fmt(c.irrf_valor)}</b>` : '-'}${c.pago_em ? ` · pago em ${dataDia(c.pago_em)}` : ''}</div>
         ${c.nota ? `<div class="d">${ic('nota')}${esc(c.nota)}</div>` : ''}
-        ${avisosHtml(c, true)}${perguntaMensal(c) ? pmensalHtml(c) : ''}`;
+        ${avisosHtml(c, true)}`;
     }
     return `<div class="proc${parado(c) ? ' parado' : ''}" data-id="${c.id}">
       <div class="topo"><div class="c">${corpo}</div>${podeExcluir(c) ? BTN_DEL(c.id) : ''}</div>
@@ -392,7 +386,6 @@ function tabelaHtml(lista) {
     : `<th${k === 'valor' ? ' class="num"' : ''} aria-sort="${ordem.col === k ? (ordem.asc ? 'ascending' : 'descending') : 'none'}"><button data-ord="${k}">${t}${ordem.col === k ? (ordem.asc ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
   return `<table class="tproc"><thead><tr>${cab}</tr></thead><tbody>${lista.map(linhaHtml).join('')}</tbody></table>`;
 }
-const pmensalHtml = c => `<div class="pmensal"><span>É mensal (chega todo mês)?</span><button class="btn sec peq" data-msim="${c.id}">Sim</button><button class="btn sec peq" data-mnao="${c.id}">Não</button></div>`;
 function linhaHtml(c) {
   const e = etInfo(c.status);
   let cred, valor = '<span class="mut">—</span>';
@@ -402,7 +395,7 @@ function linhaHtml(c) {
   else {
     cred = `<div class="t1">${esc(c.credor || '(sem credor)')}</div>
       <div class="sub">${c.credor === 'Diárias' ? 'Beneficiário: ' : ''}${esc(c.empenho || '-')} · ${esc(c.referente || 'N/D')}${c.mes ? ' · ' + esc(c.mes) : ''}</div>
-      ${c.nota ? `<div class="sub">${ic('nota')}${esc(c.nota)}</div>` : ''}${avisosHtml(c, false)}${perguntaMensal(c) ? pmensalHtml(c) : ''}`;
+      ${c.nota ? `<div class="sub">${ic('nota')}${esc(c.nota)}</div>` : ''}${avisosHtml(c, false)}`;
     valor = `<div class="t1">${fmt(montante(c))}</div><div class="sub">Líq. ${fmt(c.valor_liquido)}</div>` +
       (c.iss_valor != null ? `<div class="sub">ISS <b>${fmt(c.iss_valor)}</b></div>` : '') +
       (c.irrf_valor != null ? `<div class="sub">IRRF <b>${fmt(c.irrf_valor)}</b></div>` : '') +
@@ -964,6 +957,7 @@ function renderAjustes() {
   $('boxInstalar').hidden = !(ehIOS() && !instalado());
   renderPush();
   $('bImport').hidden = !podeLancar(); // importar cria processos, e só o Compras (ou o administrador) cria
+  $('boxMensImp').hidden = !podeMensais();
   if (!perf.admin) return;
   // pendência: sem setor (não vê/mexe em nada) ou sem nome (vai preencher no primeiro acesso)
   const pend = p => [!p.setor && !p.admin && 'Ainda não pode mexer em nenhum processo: escolha o setor.', !nomeValido(p.nome) && 'O nome é pedido no primeiro acesso.'].filter(Boolean);
@@ -1140,7 +1134,8 @@ function chegadasDoMes(mes) {
     if (!porCredor.has(n)) porCredor.set(n, []); porCredor.get(n).push(q);
   }
   for (const l of porCredor.values()) l.sort((a, b) => diaDoProc(a).localeCompare(diaDoProc(b)) || a.criado_em.localeCompare(b.criado_em));
-  const ordem = [...mensais.values()].filter(m => ativaEm(m, mes) && !mensaisMeses.has(chaveMes(m.id, mes)))
+  // a solicitada continua esperando o processo do mês; dispensada e vinculada à mão não
+  const ordem = [...mensais.values()].filter(m => { const ex = mensaisMeses.get(chaveMes(m.id, mes)); return ativaEm(m, mes) && (!ex || ex.solicitada); })
     .sort((a, b) => (!tokContrato(a.contrato).trim() - !tokContrato(b.contrato).trim()) || tokContrato(b.contrato).length - tokContrato(a.contrato).length || a.id - b.id);
   const usados = new Set(), res = new Map();
   for (const m of ordem) {
@@ -1157,8 +1152,10 @@ function situacaoMensal(m, mes) {
   if (p) return { st: 'chegou', p };
   const [a, b] = mes.split('-').map(Number);
   const limite = `${mes}-${String(Math.min(m.dia, new Date(a, b, 0).getDate())).padStart(2, '0')}`;
+  const hj = hojeISO(), dias = Math.round((new Date(hj) - new Date(limite)) / 864e5);
+  // Fatura pedida à empresa: não conta como atrasada (já foi cobrada), mas o detalhe mostra se passou do dia
+  if (ex?.solicitada) return { st: 'solicitada', ex, limite, venceu: hj > limite, dias };
   if (mes > mesAtual()) return { st: 'futura', limite };
-  const hj = hojeISO();
   return hj > limite ? { st: 'atrasada', limite, dias: Math.round((new Date(hj) - new Date(limite)) / 864e5) } : { st: 'pendente', limite };
 }
 function faltasNoMes(mes) {
@@ -1167,84 +1164,139 @@ function faltasNoMes(mes) {
 }
 const atrasadasAgora = () => faltasNoMes(mesAtual());
 
-let mMes = mesAtual();   // mês mostrado na aba
+let mMes = mesAtual();   // último mês da grade
 let mFormId;             // undefined = formulário fechado · null = nova · número = editando
-let mVinc = null;        // mensalidade com a escolha de processo aberta
-const ORDEM_ST = { atrasada: 0, pendente: 1, futura: 2, chegou: 3, dispensada: 4 };
+let mSel = null;         // célula aberta no detalhe: { id, mes }
+let mVinc = false;       // escolha de processo aberta no detalhe
+const ROT_MST = { chegou: 'Chegou', pendente: 'Pendente', atrasada: 'Atrasada', solicitada: 'Solicitada', futura: 'A vencer', dispensada: 'Dispensada' };
+const abrevMes = m => MESES[Number(m.slice(5)) - 1].slice(0, 3).replace(/^./, c => c.toUpperCase());
+const nMesesGrade = () => pc ? 12 : 2; // celular: mês atual e o anterior
+const mesesDaGrade = () => { const n = nMesesGrade(), l = []; for (let i = n - 1; i >= 0; i--) l.push(somaMes(mMes, -i)); return l; };
+const valorDifere = (m, p) => m.valor != null && Math.abs(montante(p) - m.valor) > 0.009;
 
 function renderMensais() {
   if (!usuario) return;
-  const pode = podeMensais(), nAtras = atrasadasAgora();
+  const pode = podeMensais(), nAtras = atrasadasAgora(), hoje = mesAtual(), meses = mesesDaGrade();
   $('navMensais').textContent = nAtras || ''; $('navMensais').hidden = !nAtras;
-  $('mMes').textContent = nomeMes(mMes).replace(/^./, c => c.toUpperCase());
-  $('mProx').disabled = mMes >= somaMes(mesAtual(), 1);
-  $('mHoje').hidden = mMes === mesAtual();
+  const [ini, fim] = [meses[0], meses[meses.length - 1]];
+  $('mMes').textContent = ini.slice(0, 4) === fim.slice(0, 4) ? `${abrevMes(ini)} – ${abrevMes(fim)} de ${fim.slice(0, 4)}`
+    : `${abrevMes(ini)} de ${ini.slice(0, 4)} – ${abrevMes(fim)} de ${fim.slice(0, 4)}`;
+  $('mProx').disabled = mMes >= somaMes(hoje, 1);
+  $('mHoje').hidden = mMes === hoje;
   $('bNovaMensal').hidden = !pode || mFormId !== undefined;
   $('mForm').hidden = mFormId === undefined;
-  const itens = [...mensais.values()].filter(m => ativaEm(m, mMes)).map(m => ({ m, s: situacaoMensal(m, mMes) }))
-    .sort((x, y) => ORDEM_ST[x.s.st] - ORDEM_ST[y.s.st] || x.m.credor.localeCompare(y.m.credor, 'pt-BR'));
-  const cont = {}; itens.forEach(i => cont[i.s.st] = (cont[i.s.st] || 0) + 1);
-  const partes = [['chegou', 'chegou', 'chegaram'], ['pendente', 'pendente', 'pendentes'], ['atrasada', 'atrasada', 'atrasadas'], ['futura', 'a vencer', 'a vencer'], ['dispensada', 'dispensada', 'dispensadas']]
+  // Resumo: só o mês atual, em números
+  const cont = {}; for (const m of mensais.values()) if (ativaEm(m, hoje)) { const st = situacaoMensal(m, hoje).st; cont[st] = (cont[st] || 0) + 1; }
+  const partes = [['atrasada', 'atrasada', 'atrasadas'], ['pendente', 'pendente', 'pendentes'], ['solicitada', 'solicitada', 'solicitadas'], ['chegou', 'chegou', 'chegaram'], ['dispensada', 'dispensada', 'dispensadas']]
     .filter(([k]) => cont[k]).map(([k, um, vs]) => `<span class="mst ${k}">${cont[k]} ${cont[k] === 1 ? um : vs}</span>`);
-  const faltas = [];
-  for (let i = 1; i <= 12; i++) { const mm = somaMes(mesAtual(), -i), n = faltasNoMes(mm); if (n && mm !== mMes) faltas.push(`<a href="#" data-mes="${mm}">${nomeMes(mm)} (${n})</a>`); }
-  $('mResumo').innerHTML = (partes.length ? `<div class="mcont">${partes.join('')}</div>` : '') +
-    (faltas.length ? `<div class="mfaltas">Não chegaram em meses anteriores: ${faltas.join(', ')}</div>` : '');
+  const faltas = []; // atrasadas em meses que ficaram fora da grade
+  for (let i = 1; i <= 12; i++) { const mm = somaMes(hoje, -i), n = faltasNoMes(mm); if (n && mm < ini) faltas.push(`<a href="#" data-mes="${mm}">${nomeMes(mm)} (${n})</a>`); }
+  $('mResumo').innerHTML = (partes.length ? `<div class="mcont"><span class="muted">${nomeMes(hoje).replace(/ de \d+$/, '').replace(/^./, c => c.toUpperCase())}:</span>${partes.join('')}</div>` : '') +
+    (faltas.length ? `<div class="mfaltas">Também não chegaram: ${faltas.join(', ')}</div>` : '');
   if (editId) renderEdMensal(); // mensalidade criada/alterada: atualiza o quadro do editor aberto
-  $('mLista').innerHTML = itens.length ? itens.map(itemMensal).join('')
-    : `<div class="vazio">${mensais.size ? 'Nenhuma mensalidade neste mês.' : 'Nenhuma mensalidade cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>Nova mensalidade</b> para cadastrar um credor que manda processo todo mês.` : '')}</div>`;
+  // Uma linha por mensalidade, agrupadas por credor (credor com vários contratos aparece uma vez só).
+  // Atrasadas primeiro: dentro do grupo e entre os grupos.
+  const atras = l => l.sts.some(s => s?.st === 'atrasada');
+  const grupos = new Map();
+  for (const m of mensais.values()) {
+    if (!meses.some(mm => ativaEm(m, mm))) continue;
+    const k = norm(m.credor); if (!grupos.has(k)) grupos.set(k, { credor: m.credor, linhas: [] });
+    grupos.get(k).linhas.push({ m, sts: meses.map(mm => ativaEm(m, mm) ? situacaoMensal(m, mm) : null) });
+  }
+  const lg = [...grupos.values()];
+  lg.forEach(g => { g.linhas.sort((x, y) => (!atras(x) - !atras(y)) || x.m.contrato.localeCompare(y.m.contrato, 'pt-BR', { numeric: true })); g.atras = g.linhas.filter(atras).length; });
+  lg.sort((x, y) => (!x.atras - !y.atras) || x.credor.localeCompare(y.credor, 'pt-BR'));
+  const linhas = lg.flatMap(g => g.linhas);
+  const contratoTxt = m => m.contrato ? 'Contrato ' + esc(m.contrato) : 'Qualquer contrato';
+  const linhaHtml = ({ m, sts }, sub) => `<tr><th scope="row"><button class="mnome${sub ? ' sub' : ''}" data-mlin="${m.id}">${sub
+      ? `<span>${contratoTxt(m)}</span>${m.descricao ? `<small>${esc(m.descricao)}</small>` : ''}`
+      : `<span>${esc(m.credor)}</span><small>${contratoTxt(m)}${m.descricao ? ' · ' + esc(m.descricao) : ''}</small>`}</button></th>${sts.map((s, i) => celulaMensal(m, meses[i], s)).join('')}</tr>`;
+  const grupoHtml = g => g.linhas.length === 1 ? `<tbody>${linhaHtml(g.linhas[0], false)}</tbody>`
+    : `<tbody class="mg"><tr class="mgrp"><th colspan="${meses.length + 1}" scope="rowgroup"><div class="mgtit"><div>${esc(g.credor)}<small>${g.linhas.length} contratos${g.atras ? ` · <b>${g.atras} com atraso</b>` : ''}</small></div>${pode ? `<button class="btn cont peq" data-mnovo="${g.linhas[0].m.id}" aria-label="Novo contrato de ${esc(g.credor)}">${ic('mais')}Contrato</button>` : ''}</div></th></tr>${g.linhas.map(l => linhaHtml(l, true)).join('')}</tbody>`;
+  if (mSel && !(mensais.get(mSel.id) && ativaEm(mensais.get(mSel.id), mSel.mes))) { mSel = null; mVinc = false; }
+  $('mLista').innerHTML = linhas.length ? `<div class="card mgrd"><table class="mtab">
+    <colgroup><col>${meses.map(() => '<col class="mm">').join('')}</colgroup>
+    <thead><tr><th class="mcol" scope="col">Credor</th>${meses.map((mm, i) => `<th scope="col"${mm === hoje ? ' class="hoje"' : ''}>${abrevMes(mm)}${i === 0 || mm.endsWith('-01') ? `<small>${mm.slice(2, 4)}</small>` : ''}</th>`).join('')}</tr></thead>
+    ${lg.map(grupoHtml).join('')}</table>
+    <div class="mleg"><span><i class="mc chegou">${ic('ok')}</i>Chegou</span><span><i class="mc chegou dif">${ic('ok')}</i>Valor diferente</span><span><i class="mc pendente"></i>Pendente</span><span><i class="mc atrasada">!</i>Atrasada</span><span><i class="mc solicitada">${ic('solicitada')}</i>Solicitada</span><span><i class="mc dispensada">–</i>Dispensada</span><span><i class="mc futura"></i>A vencer</span></div></div>`
+    : `<div class="vazio">${mensais.size ? 'Nenhuma mensalidade nestes meses.' : 'Nenhuma mensalidade cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>Nova mensalidade</b> para cadastrar um credor que manda processo todo mês.` : '')}</div>`;
+  renderDetMensal();
 }
-function itemMensal({ m, s }) {
-  const pode = podeMensais();
+function celulaMensal(m, mes, s) {
+  if (!s) return '<td></td>';
+  const dif = s.st === 'chegou' && valorDifere(m, s.p);
+  const marca = s.st === 'chegou' ? ic('ok') : s.st === 'atrasada' ? '!' : s.st === 'solicitada' ? ic('solicitada') : s.st === 'dispensada' ? '–' : '';
+  const sel = mSel && mSel.id === m.id && mSel.mes === mes;
+  return `<td><button class="mc ${s.st}${dif ? ' dif' : ''}${sel ? ' sel' : ''}" data-mcel="${m.id}|${mes}" aria-pressed="${!!sel}"
+    aria-label="${esc(m.credor)}, ${nomeMes(mes)}: ${ROT_MST[s.st]}${dif ? ', valor diferente' : ''}" title="${nomeMes(mes)}: ${ROT_MST[s.st]}${dif ? ' (valor diferente)' : ''}">${marca}</button></td>`;
+}
+// Detalhe da célula escolhida: situação do mês e as ações
+function renderDetMensal() {
+  const el = $('mDet'), m = mSel && mensais.get(mSel.id);
+  if (!m) { el.hidden = true; el.innerHTML = ''; return; }
+  const pode = podeMensais(), mes = mSel.mes, s = situacaoMensal(m, mes);
   let st, acoes = '';
   if (s.st === 'chegou') {
-    const p = s.p, dif = m.valor != null && Math.abs(montante(p) - m.valor) > 0.009;
+    const p = s.p;
     st = `<div class="d"><span class="mst chegou">Chegou</span> em ${p.data_recebimento ? dataDia(p.data_recebimento) : dataCurta(p.criado_em)}${s.ex ? ' (vinculado à mão)' : ''} · ${fmt(montante(p))}</div>
-      <div class="d">${etapaPill(p)}</div>${dif ? `<div class="aviso am">${ic('alerta')}Valor diferente do esperado (${fmt(m.valor)}).</div>` : ''}`;
+      <div class="d">${etapaPill(p)}</div>${valorDifere(m, p) ? `<div class="aviso am">${ic('alerta')}Valor diferente do esperado (${fmt(m.valor)}).</div>` : ''}`;
     acoes = `<button class="btn sec peq" data-mabrir="${p.id}">Ver processo</button>` + (pode && s.ex ? `<button class="btn sec peq" data-mdesv="${m.id}">Desvincular</button>` : '');
   } else if (s.st === 'dispensada') {
     st = `<div class="d"><span class="mst dispensada">Dispensada</span>${s.ex.motivo ? ' ' + esc(s.ex.motivo) : ''}${s.ex.por_nome ? ` <span class="muted">· ${esc(s.ex.por_nome)}</span>` : ''}</div>`;
     if (pode) acoes = `<button class="btn sec peq" data-mdesv="${m.id}">Desfazer dispensa</button>`;
+  } else if (s.st === 'solicitada') {
+    st = `<div class="d"><span class="mst solicitada">${ic('solicitada')}Solicitada</span> à empresa em ${dataCurta(s.ex.em)}${s.ex.por_nome ? ` <span class="muted">· ${esc(s.ex.por_nome)}</span>` : ''}</div>
+      ${s.ex.motivo ? `<div class="d">${esc(s.ex.motivo)}</div>` : ''}
+      <div class="d">${s.venceu ? `Venceu em ${dataDia(s.limite)} (${haDias(s.dias)}). A fatura ainda não chegou.` : `Chega até ${dataDia(s.limite)}.`}</div>`;
+    if (pode && !mVinc) acoes = `<button class="btn sec peq" data-mvinc="${m.id}">Vincular processo</button><button class="btn sec peq" data-mdesv="${m.id}">Desfazer solicitação</button>`;
   } else {
     const dm = dataDia(s.limite);
     st = `<div class="d">${s.st === 'atrasada' ? `<span class="mst atrasada">Atrasada</span> venceu em ${dm} (${haDias(s.dias)})`
       : s.st === 'futura' ? `<span class="mst futura">A vencer</span> até ${dm}` : `<span class="mst pendente">Pendente</span> até ${dm}`}</div>`;
-    if (pode) acoes = `<button class="btn sec peq" data-mvinc="${m.id}">Vincular processo</button><button class="btn sec peq" data-mdisp="${m.id}">Dispensar este mês</button>`;
+    if (pode && !mVinc) acoes = `<button class="btn cont peq" data-msol="${m.id}">${ic('solicitada')}Marcar fatura solicitada</button><button class="btn sec peq" data-mvinc="${m.id}">Vincular processo</button><button class="btn sec peq" data-mdisp="${m.id}">Dispensar este mês</button>`;
   }
-  return `<div class="proc mensal ${s.st}">
-    <div class="t"><span>${esc(m.credor)}</span><span>${m.valor != null ? fmt(m.valor) : ''}</span></div>
+  el.hidden = false;
+  el.innerHTML = `<div class="t"><span>${esc(m.credor)}</span><span>${m.valor != null ? fmt(m.valor) : ''}</span>
+      <button class="fechar" data-mfechar aria-label="Fechar detalhe">${ic('x')}</button></div>
     <div class="d">${m.contrato ? 'Contrato ' + esc(m.contrato) : 'Qualquer contrato'}${m.descricao ? ' · ' + esc(m.descricao) : ''} · chega até o dia ${m.dia}</div>
-    ${st}${mVinc === m.id && pode && s.st !== 'chegou' && s.st !== 'dispensada' ? escolhaVinculo(m) : ''}
-    <div class="acoes">${acoes}${pode ? `<button class="btn sec peq" data-medit="${m.id}">Editar</button>` : ''}</div>
-  </div>`;
+    <h3>${nomeMes(mes).replace(/^./, c => c.toUpperCase())}</h3>
+    ${st}${mVinc && pode && s.st !== 'chegou' && s.st !== 'dispensada' ? escolhaVinculo(m, mes) : ''}
+    ${acoes || pode ? `<div class="acoes">${acoes}${pode ? `<button class="btn sec peq" data-medit="${m.id}">Editar mensalidade</button><button class="btn sec peq" data-mnovo="${m.id}">${ic('mais')}Outro contrato deste credor</button>` : ''}</div>` : ''}`;
 }
 // Escolher à mão o processo do mês (ex.: chegou com o contrato escrito diferente, ou o de outubro só entrou em novembro)
-function escolhaVinculo(m) {
+function escolhaVinculo(m, mes) {
   const v = vinculados();
   // Processo que já é o desta mensalidade no mês em que entrou: aparece por último, avisando que sai de lá
   const usado = p => { const mm = mesDoProc(p); return ativaEm(m, mm) && situacaoMensal(m, mm).p?.id === p.id ? mm : null; };
   const cands = [...processos.values()].filter(p => mesmoCredor(m, p) && !v.has(p.id)).map(p => ({ p, u: usado(p) }))
     .sort((a, b) => (!!a.u - !!b.u) || (contratoBate(b.p.referente, m.contrato) - contratoBate(a.p.referente, m.contrato)) || b.p.criado_em.localeCompare(a.p.criado_em)).slice(0, 40);
-  if (!cands.length) return `<div class="mvinc muted">Nenhum processo de ${esc(m.credor)} disponível para vincular.</div>`;
-  return `<div class="mvinc"><label for="mvsel">Processo de ${esc(nomeMes(mMes))}</label>
+  if (!cands.length) return `<div class="mvinc muted">Nenhum processo de ${esc(m.credor)} disponível para vincular.</div><div class="mvbot"><button class="btn sec peq" data-mvcanc="${m.id}">Voltar</button></div>`;
+  return `<div class="mvinc"><label for="mvsel">Processo de ${esc(nomeMes(mes))}</label>
     <select id="mvsel" data-mvsel="${m.id}"><option value="">Escolha…</option>${cands.map(({ p, u }) =>
       `<option value="${p.id}">${p.data_recebimento ? dataDia(p.data_recebimento) : dataCurta(p.criado_em)} · ${esc(p.referente || 'N/D')} · ${fmt(montante(p))}${u ? ` (já conta em ${nomeMes(u)})` : ''}</option>`).join('')}</select>
     <div class="mvbot"><button class="btn peq" data-mvok="${m.id}" disabled>Vincular</button><button class="btn sec peq" data-mvcanc="${m.id}">Cancelar</button></div></div>`;
 }
-function abrirFormMensal(id) {
+// id = editar essa mensalidade · base = nova já com credor, dia e meses preenchidos (outro contrato do mesmo credor)
+function abrirFormMensal(id, base) {
   const m = id == null ? null : mensais.get(id);
-  mFormId = m ? m.id : null; mVinc = null;
-  $('mFormTit').textContent = m ? 'Editar mensalidade' : 'Nova mensalidade';
+  mFormId = m ? m.id : null; mVinc = false;
+  $('mFormTit').textContent = m ? 'Editar mensalidade' : base ? 'Novo contrato' : 'Nova mensalidade';
   $('f_contrato').value = m ? m.contrato : '';
   $('f_desc').value = m ? m.descricao : '';
   $('f_valor').value = m ? fmtIn(m.valor) : '';
-  $('f_dia').value = m ? m.dia : 10;
-  $('f_inicio').value = m ? mesDe(m.inicio) : mesAtual();
-  $('f_fim').value = m && m.fim ? mesDe(m.fim) : '';
-  $('mExcluir').hidden = !m; $('mErro').textContent = '';
-  definirCredorForm(m ? m.credor : ''); renderMensais();
+  $('f_dia').value = m ? m.dia : base?.dia || 10;
+  $('f_inicio').value = m ? mesDe(m.inicio) : base?.inicio || mesAtual();
+  $('f_fim').value = m && m.fim ? mesDe(m.fim) : base?.fim || '';
+  $('mExcluir').hidden = !m; $('mSalvarOutro').hidden = !!m; $('mErro').textContent = '';
+  definirCredorForm(m ? m.credor : base?.credor || ''); renderMensais();
   $('mForm').scrollIntoView({ block: 'start', behavior: 'smooth' });
-  if (!m) abrirSeletorCredor('', definirCredorForm); // nova: já começa escolhendo o credor
+  if (base?.credor) setTimeout(() => $('f_contrato').focus({ preventScroll: true }), 300);
+  else if (!m) abrirSeletorCredor('', definirCredorForm); // nova: já começa escolhendo o credor
+}
+// Outro contrato do credor desta mensalidade: repete o dia combinado; começa no mês atual
+function novoContratoDoCredor(id) {
+  const m = mensais.get(id); if (!m) return;
+  abrirFormMensal(null, { credor: m.credor, dia: m.dia });
 }
 // Contratos já vistos nos processos desse credor, como sugestão no campo Contrato
 function sugerirContratos() {
@@ -1252,7 +1304,7 @@ function sugerirContratos() {
   if (n) for (const p of processos.values()) if (norm(p.credor) === n && p.referente && p.referente !== 'N/D') vistos.add(p.referente.replace(/^\s*(contrato\s*)?n[º°o.]?\s*/i, '').trim());
   $('listaContratos').innerHTML = [...vistos].sort().map(r => `<option value="${esc(r)}">`).join('');
 }
-async function salvarMensal() {
+async function salvarMensal(outro) {
   const mesOk = s => /^\d{4}-\d{2}$/.test(s);
   const d = {
     credor: $('f_credor').value.trim().replace(/\s+/g, ' '), contrato: $('f_contrato').value.trim(), descricao: $('f_desc').value.trim(),
@@ -1268,13 +1320,19 @@ async function salvarMensal() {
   const perdem = velha && norm(velha.credor) !== norm(d.credor)
     ? [...mensaisMeses.entries()].filter(([k, x]) => k.startsWith(velha.id + '|') && x.processo_id && norm(processos.get(x.processo_id)?.credor) !== norm(d.credor)) : [];
   if (perdem.length && !await confirmar('Trocar o credor?', `Esta mensalidade tem ${perdem.length === 1 ? '1 processo' : perdem.length + ' processos'} de ${velha.credor} vinculado${perdem.length === 1 ? '' : 's'} à mão (${perdem.map(([, x]) => nomeMes(mesDe(x.mes))).join(', ')}).\nAo trocar o credor para ${d.credor}, ${perdem.length === 1 ? 'esse vínculo é desfeito' : 'esses vínculos são desfeitos'}.`, 'Trocar credor')) return;
-  $('mSalvar').disabled = true;
+  $('mSalvar').disabled = $('mSalvarOutro').disabled = true;
   const { data, error } = await (mFormId ? sb.from('mensais').update(d).eq('id', mFormId).select() : sb.from('mensais').insert(d).select());
-  $('mSalvar').disabled = false;
+  $('mSalvar').disabled = $('mSalvarOutro').disabled = false;
   if (error || !data.length) { $('mErro').textContent = error ? msgErro(error) : 'Só o Compras e o administrador alteram as mensalidades.'; return; }
   mensais.set(data[0].id, normMensal(data[0])); mFormId = undefined;
   perdem.forEach(([k]) => mensaisMeses.delete(k)); // o banco já apagou (o tempo real confirma)
-  render(); toast(perdem.length ? 'Mensalidade salva. Vínculos do credor antigo desfeitos.' : 'Mensalidade salva.');
+  render();
+  if (outro) { // mesmo credor, dia e meses; só falta o próximo contrato
+    abrirFormMensal(null, { credor: d.credor, dia: d.dia, inicio: mesDe(d.inicio), fim: d.fim ? mesDe(d.fim) : '' });
+    toast(`${d.contrato ? 'Contrato ' + d.contrato : 'Mensalidade'} cadastrado. Preencha o próximo.`, 3000);
+    return;
+  }
+  toast(perdem.length ? 'Mensalidade salva. Vínculos do credor antigo desfeitos.' : 'Mensalidade salva.');
 }
 async function excluirMensal() {
   const m = mensais.get(mFormId); if (!m) return;
@@ -1285,92 +1343,26 @@ async function excluirMensal() {
   mFormId = undefined; renderMensais(); render(); toast('Mensalidade excluída.');
 }
 // Exceção do mês: dispensada, ou processo escolhido à mão
-async function gravarMes(id, campos) {
-  const { data, error } = await sb.from('mensais_meses').upsert({ mensal_id: id, mes: mMes + '-01', motivo: '', ...campos }).select();
+async function gravarMes(id, mes, campos) {
+  const { data, error } = await sb.from('mensais_meses').upsert({ mensal_id: id, mes: mes + '-01', motivo: '', ...campos }).select();
   if (error) throw error;
   if (!data.length) throw new Error('Só o Compras e o administrador alteram as mensalidades.');
-  mensaisMeses.set(chaveMes(id, mMes), data[0]); mVinc = null; render();
+  mensaisMeses.set(chaveMes(id, mes), data[0]); mVinc = false; render();
 }
-async function apagarMes(id) {
-  const { error } = await sb.from('mensais_meses').delete().eq('mensal_id', id).eq('mes', mMes + '-01');
+async function apagarMes(id, mes) {
+  const { error } = await sb.from('mensais_meses').delete().eq('mensal_id', id).eq('mes', mes + '-01');
   if (error) throw error;
-  mensaisMeses.delete(chaveMes(id, mMes)); render();
+  mensaisMeses.delete(chaveMes(id, mes)); render();
 }
 
-/* ===================== "É mensal?" ao lançar ===================== */
-// Processo novo (Montagem) de um credor/contrato que ainda não é mensalidade: pergunta uma vez se chega todo mês.
-// "Não" fica guardado no banco (a pergunta não volta para ninguém); "Sim" cadastra a mensalidade já com os dados do processo.
-let naoMensal = new Set();
-let edMensalAberto = false; // editor: formulário curto da mensalidade aberto
+/* ===================== Mensalidade no editor ===================== */
+// Só informa: processo que já pertence a uma mensalidade mostra qual. Mensalidade se cadastra na aba Mensais ou por importação (Ajustes).
 const mensalDoProc = p => [...mensais.values()].find(m => mesmoCredor(m, p) && contratoBate(p.referente, m.contrato)) || null;
-// Nº do contrato dentro do Referente ("Contrato Nº 011/2026-SEMED" → "011/2026-SEMED"); sem número de contrato, fica em branco
-const contratoDe = ref => (String(ref || '').match(/\d+\s*\/\s*\d{2,4}(?:\s*-\s*[A-Za-zÀ-ú]+)?/) || [''])[0].replace(/\s+/g, '');
-const perguntaMensal = p => podeMensais() && p.status === 'montagem' && p.leitura === 'ok' && !p.diarias && p.credor !== 'Diárias'
-  && !!norm(p.credor) && !naoMensal.has(p.id) && !vinculados().has(p.id) && !mensalDoProc(p);
-async function marcarNaoMensal(id) {
-  naoMensal.add(id);
-  const { error } = await sb.from('nao_mensais').upsert({ processo_id: id });
-  if (error) { naoMensal.delete(id); toast(msgErro(error), 4000); render(); if (editId === id) renderEdMensal(); }
-}
-// Versões antigas guardavam o "não" só no aparelho: leva para o banco uma vez
-async function levarNaoMensalAoBanco() {
-  const velhos = ls.get('naoMensal', []); if (!velhos.length || !podeMensais()) return;
-  const ids = velhos.filter(id => processos.has(id) && !naoMensal.has(id));
-  if (ids.length) {
-    const { error } = await sb.from('nao_mensais').upsert(ids.map(processo_id => ({ processo_id })));
-    if (error) { console.warn('nao_mensais', error); return; }
-    ids.forEach(id => naoMensal.add(id)); agendarRender();
-  }
-  try { localStorage.removeItem('naoMensal'); } catch { }
-}
-// Processo como está no editor (o que foi digitado vale mais que o salvo)
-function procDoEditor() {
-  const c = editId && processos.get(editId); if (!c) return null;
-  return { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', data_recebimento: $('e_data_recebimento').value || null, diarias: $('e_credor').value.trim() === 'Diárias' };
-}
 function renderEdMensal() {
-  const box = $('edMensal'), p = procDoEditor();
-  if (!p) { box.innerHTML = ''; return; }
-  const m = p.leitura === 'ok' && !p.diarias ? mensalDoProc(p) : null;
-  if (m) {
-    box.innerHTML = `<div class="ed-mensal ok"><span class="mst chegou">Mensal</span> ${esc(m.credor)}${m.contrato ? ' · contrato ' + esc(m.contrato) : ''} · chega até o dia ${m.dia}</div>`;
-    return;
-  }
-  if (!perguntaMensal(p)) { box.innerHTML = ''; edMensalAberto = false; return; }
-  if (!edMensalAberto) {
-    box.innerHTML = `<div class="ed-mensal"><div>Este processo é <b>mensal</b> (chega todo mês)?</div>
-      <div class="row"><button class="btn sec peq" data-edmsim>Sim</button><button class="btn sec peq" data-edmnao>Não</button></div></div>`;
-    return;
-  }
-  if (box.querySelector('#em_dia')) return; // já aberto: não apaga o que está sendo digitado
-  const base = p.data_recebimento || hojeISO();
-  box.innerHTML = `<div class="ed-mensal"><b>Nova mensalidade</b>
-    <div class="muted">${esc(credorCadastrado(p.credor) || p.credor)}, a partir de ${esc(nomeMes(mesDoProc(p)))}.</div>
-    <label for="em_contrato">Nº do contrato</label>
-    <input type="text" id="em_contrato" value="${esc(contratoDe(p.referente))}" placeholder="em branco = qualquer processo do credor" autocomplete="off">
-    <div class="mgrade">
-      <div><label for="em_dia">Chega até o dia</label><input type="number" id="em_dia" min="1" max="31" inputmode="numeric" value="${Number(base.slice(8, 10)) || 10}"></div>
-      <div><label for="em_valor">Valor esperado</label><input type="text" id="em_valor" inputmode="decimal" value="${p.valor != null ? fmtIn(montante(p)) : ''}" placeholder="opcional"></div>
-    </div>
-    <div class="aviso" id="em_erro"></div>
-    <div class="row"><button class="btn peq" data-edmok>Cadastrar mensalidade</button><button class="btn sec peq" data-edmcanc>Cancelar</button></div></div>`;
-}
-async function cadastrarMensalDoEditor() {
-  const p = procDoEditor(); if (!p) return;
-  const dia = Number($('em_dia').value);
-  if (!(Number.isInteger(dia) && dia >= 1 && dia <= 31)) { $('em_erro').textContent = 'O dia vai de 1 a 31.'; return; }
-  const mes = mesDoProc(p);
-  const d = { credor: credorCadastrado(p.credor) || p.credor, contrato: $('em_contrato').value.trim(), descricao: '', valor: parseNum($('em_valor').value), dia, inicio: mes + '-01', fim: null };
-  const { data, error } = await sb.from('mensais').insert(d).select();
-  if (error || !data.length) { $('em_erro').textContent = error ? msgErro(error) : 'Só o Compras e o administrador cadastram mensalidades.'; return; }
-  const m = normMensal(data[0]); mensais.set(m.id, m);
-  // contrato escrito diferente do Referente: este processo conta assim mesmo para o mês dele
-  if (!contratoBate(p.referente, m.contrato)) {
-    const r = await sb.from('mensais_meses').upsert({ mensal_id: m.id, mes: mes + '-01', processo_id: p.id, dispensada: false, motivo: '' }).select();
-    if (!r.error && r.data.length) mensaisMeses.set(chaveMes(m.id, mes), r.data[0]);
-  }
-  edMensalAberto = false; render(); renderEdMensal();
-  toast('Mensalidade cadastrada. Veja na aba Mensais.', 3500);
+  const box = $('edMensal'), c = editId && processos.get(editId);
+  const p = c && { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', diarias: $('e_credor').value.trim() === 'Diárias' };
+  const m = p && p.leitura === 'ok' && !p.diarias ? mensalDoProc(p) : null;
+  box.innerHTML = m ? `<div class="ed-mensal ok"><span class="mst chegou">Mensal</span> ${esc(m.credor)}${m.contrato ? ' · contrato ' + esc(m.contrato) : ''} · chega até o dia ${m.dia}</div>` : '';
 }
 
 /* ===================== Imagens ===================== */
@@ -1528,7 +1520,7 @@ let editId = null, editNovo = false, editEtapa = null;
 const CAMPOS_FORM = ['e_credor', 'e_empenho', 'e_data_recebimento', 'e_valor', 'e_valor_liquido', 'e_iss_valor', 'e_irrf_valor', 'e_mes', 'e_referente', 'e_nota'];
 async function abrirEditor(id) {
   const c = processos.get(id); if (!c || lendoDeVerdade(c)) return;
-  editId = id; editEtapa = c.status; edMensalAberto = false;
+  editId = id; editEtapa = c.status;
   $('edTit').textContent = editNovo ? 'Novo processo' : (c.credor || 'Processo');
   $('edErro').textContent = c.leitura === 'erro' ? 'Leitura falhou: ' + c.leitura_erro
     : travada(c) ? 'A leitura desta capa não terminou. Toque em "Ler de novo" ou preencha os campos e salve.' : '';
@@ -1819,9 +1811,9 @@ async function salvarNome(nome) {
 }
 function saiuDoApp() {
   fecharMover(); editId = null; editNovo = false; editEtapa = null; $('sheet').classList.remove('on');
-  usuario = null; processos = new Map(); perfis = new Map(); mensais = new Map(); mensaisMeses = new Map(); naoMensal = new Set(); mFormId = undefined;
+  usuario = null; processos = new Map(); perfis = new Map(); mensais = new Map(); mensaisMeses = new Map(); mFormId = undefined;
   // nada da conta anterior fica para quem entrar depois neste aparelho
-  certidoes = new Map(); credores = new Map(); idxCert = null; idxDup = null; cFila = []; mVinc = null;
+  certidoes = new Map(); credores = new Map(); idxCert = null; idxDup = null; cFila = []; mSel = null; mVinc = false;
   selecao.clear(); salvarSelecao(); fecharPedido(null); fecharSeletorCredor();
   $('cRev').innerHTML = ''; $('crLista').innerHTML = ''; $('cLista').innerHTML = '';
   if (canal) { sb.removeChannel(canal); canal = null; }
@@ -1891,9 +1883,6 @@ $('pLista').addEventListener('click', e => {
   if (o) { const k = o.dataset.ord; ordem = { col: k, asc: ordem.col === k ? !ordem.asc : ['credor', 'etapa'].includes(k) }; ls.set('ordemPC', ordem); renderProcessos(); return; }
   const d = e.target.closest('[data-del]'); if (d) { excluir(d.dataset.del); return; }
   const m = e.target.closest('[data-mv]'); if (m) { abrirMover(m.dataset.mv, m.dataset.para); return; }
-  const ms = e.target.closest('[data-msim]');
-  if (ms) { abrirEditor(ms.dataset.msim); edMensalAberto = true; renderEdMensal(); setTimeout(() => $('edMensal').scrollIntoView({ block: 'center', behavior: 'smooth' }), 80); return; }
-  const mn = e.target.closest('[data-mnao]'); if (mn) { marcarNaoMensal(mn.dataset.mnao); renderProcessos(); return; }
   const it = e.target.closest('.proc, tr[data-id]'); if (it) abrirEditor(it.dataset.id);
 });
 $('lLista').addEventListener('change', e => {
@@ -1924,42 +1913,59 @@ $('edReler').onclick = async () => {
 ['e_valor', 'e_iss_valor', 'e_irrf_valor', 'e_valor_liquido'].forEach(i => $(i).oninput = previaChecagem);
 $('e_credor').oninput = () => { atualizarRotulos(); dicaCredor(); renderEdMensal(); };
 $('e_referente').addEventListener('input', renderEdMensal);
-$('edMensal').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.hasAttribute('data-edmsim')) { edMensalAberto = true; renderEdMensal(); setTimeout(() => $('em_contrato').focus(), 50); }
-  else if (b.hasAttribute('data-edmnao')) { marcarNaoMensal(editId); renderEdMensal(); render(); }
-  else if (b.hasAttribute('data-edmcanc')) { edMensalAberto = false; $('edMensal').innerHTML = ''; renderEdMensal(); }
-  else if (b.hasAttribute('data-edmok')) cadastrarMensalDoEditor();
-});
 $('crBusca').oninput = renderCredores;
 // Mensalidades
-$('mAnt').onclick = () => { mMes = somaMes(mMes, -1); mVinc = null; renderMensais(); };
-$('mProx').onclick = () => { mMes = somaMes(mMes, 1); mVinc = null; renderMensais(); };
-$('mHoje').onclick = () => { mMes = mesAtual(); mVinc = null; renderMensais(); };
+$('mAnt').onclick = () => { mMes = somaMes(mMes, -1); renderMensais(); };
+$('mProx').onclick = () => { mMes = somaMes(mMes, 1); renderMensais(); };
+$('mHoje').onclick = () => { mMes = mesAtual(); renderMensais(); };
 $('bNovaMensal').onclick = () => abrirFormMensal(null);
 $('mCancelar').onclick = () => { mFormId = undefined; renderMensais(); };
-$('mSalvar').onclick = salvarMensal;
+$('mSalvar').onclick = () => salvarMensal(false);
+$('mSalvarOutro').onclick = () => salvarMensal(true);
 $('mExcluir').onclick = excluirMensal;
-$('mResumo').addEventListener('click', e => { const a = e.target.closest('[data-mes]'); if (a) { e.preventDefault(); mMes = a.dataset.mes; mVinc = null; renderMensais(); } });
-$('mLista').addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  const id = Number(b.dataset.mvinc || b.dataset.mdisp || b.dataset.mdesv || b.dataset.medit || b.dataset.mvok || b.dataset.mvcanc);
+// Atrasada fora da grade: leva a grade até aquele mês
+$('mResumo').addEventListener('click', e => { const a = e.target.closest('[data-mes]'); if (a) { e.preventDefault(); const f = somaMes(a.dataset.mes, nMesesGrade() - 1); mMes = f < mesAtual() ? f : mesAtual(); renderMensais(); } });
+// Célula da grade (ou nome do credor = mês atual, ou o último ativo da grade): abre o detalhe
+function escolherCelula(id, mes) {
+  mVinc = false;
+  mSel = mSel && mSel.id === id && mSel.mes === mes ? null : { id, mes };
+  renderMensais();
+  if (mSel) $('mDet').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+$('mLista').addEventListener('click', e => {
+  const n = e.target.closest('[data-mnovo]'); if (n) { novoContratoDoCredor(Number(n.dataset.mnovo)); return; }
+  const c = e.target.closest('[data-mcel]');
+  if (c) { const [id, mes] = c.dataset.mcel.split('|'); escolherCelula(Number(id), mes); return; }
+  const l = e.target.closest('[data-mlin]'); if (!l) return;
+  const m = mensais.get(Number(l.dataset.mlin)); if (!m) return;
+  const meses = mesesDaGrade().filter(mm => ativaEm(m, mm)), hoje = mesAtual();
+  escolherCelula(m.id, meses.includes(hoje) ? hoje : meses.filter(mm => mm <= hoje).pop() || meses[0]);
+});
+$('mDet').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || !mSel) return;
+  const id = mSel.id, mes = mSel.mes;
   try {
-    if (b.dataset.mabrir) abrirEditor(b.dataset.mabrir);
-    else if (b.dataset.mvcanc) { mVinc = null; renderMensais(); }
+    if (b.hasAttribute('data-mfechar')) { mSel = null; mVinc = false; renderMensais(); }
+    else if (b.dataset.mabrir) abrirEditor(b.dataset.mabrir);
+    else if (b.dataset.mvcanc) { mVinc = false; renderDetMensal(); }
     else if (b.dataset.mvok) {
       const sel = $('mvsel'); if (!sel?.value) return;
       b.disabled = true;
-      try { await gravarMes(id, { dispensada: false, processo_id: sel.value }); toast('Processo vinculado a ' + nomeMes(mMes) + '.'); }
+      try { await gravarMes(id, mes, { dispensada: false, solicitada: false, processo_id: sel.value }); toast('Processo vinculado a ' + nomeMes(mes) + '.'); }
       finally { b.disabled = false; }
     }
     else if (b.dataset.medit) abrirFormMensal(id);
-    else if (b.dataset.mvinc) { mVinc = mVinc === id ? null : id; renderMensais(); }
+    else if (b.dataset.mnovo) novoContratoDoCredor(id);
+    else if (b.dataset.mvinc) { mVinc = true; renderDetMensal(); }
     else if (b.dataset.mdisp) {
-      const motivo = await pedir({ titulo: `Dispensar em ${nomeMes(mMes)}`, texto: mensais.get(id)?.credor || '', rotulo: 'Motivo (opcional)', ok: 'Dispensar' });
+      const motivo = await pedir({ titulo: `Dispensar em ${nomeMes(mes)}`, texto: mensais.get(id)?.credor || '', rotulo: 'Motivo (opcional)', ok: 'Dispensar' });
       if (motivo == null) return;
-      await gravarMes(id, { dispensada: true, processo_id: null, motivo: motivo.trim() }); toast('Dispensada neste mês.');
-    } else if (b.dataset.mdesv) { await apagarMes(id); toast('Desfeito.'); }
+      await gravarMes(id, mes, { dispensada: true, solicitada: false, processo_id: null, motivo: motivo.trim() }); toast('Dispensada em ' + nomeMes(mes) + '.');
+    } else if (b.dataset.msol) {
+      const obs = await pedir({ titulo: 'Fatura solicitada', texto: `${mensais.get(id)?.credor || ''} · ${nomeMes(mes)}`, rotulo: 'Observação (opcional)', ok: 'Marcar solicitada' });
+      if (obs == null) return;
+      await gravarMes(id, mes, { dispensada: false, solicitada: true, processo_id: null, motivo: obs.trim() }); toast('Marcada como solicitada.');
+    } else if (b.dataset.mdesv) { await apagarMes(id, mes); toast('Desfeito.'); }
   } catch (er) { toast(msgErro(er), 4000); }
 });
 // Certidões
@@ -2026,7 +2032,7 @@ $('csLista').addEventListener('click', async e => {
     }
   } catch (er) { $('csErro').textContent = msgErro(er); }
 });
-$('mLista').addEventListener('change', e => {
+$('mDet').addEventListener('change', e => {
   const s = e.target.closest('[data-mvsel]'); if (!s) return;
   const ok = s.closest('.mvinc').querySelector('[data-mvok]'); if (ok) ok.disabled = !s.value;
 });
@@ -2120,6 +2126,58 @@ $('fImport').onchange = async e => {
     toast(`${await importarLista(d.capas)} processo(s) importado(s).`);
   } catch (er) { toast(msgErro(er) || 'Arquivo de backup inválido.'); }
 };
+/* Importar mensalidades (JSON): lista de { credor, contrato, descricao, valor, dia, inicio: "aaaa-mm", fim: "aaaa-mm" ou null }.
+   Tudo ou nada: com qualquer erro, nada é gravado. Credor + contrato que já existe é pulado. */
+const MODELO_MENSAIS = { mensalidades: [
+  { credor: 'Empresa Exemplo Ltda', contrato: '011/2026-SEMED', descricao: 'transporte escolar', valor: 15600, dia: 10, inicio: '2027-01', fim: null },
+  { credor: 'Empresa Exemplo Ltda', contrato: '012/2026-SEMED', descricao: 'locação de veículos', valor: 4500.5, dia: 10, inicio: '2027-01', fim: '2027-12' },
+] };
+function lerMensaisJSON(txt) {
+  let d; try { d = JSON.parse(txt); } catch { return { erros: ['O arquivo não é um JSON válido.'] }; }
+  const lista = Array.isArray(d) ? d : Array.isArray(d?.mensalidades) ? d.mensalidades : null;
+  if (!lista) return { erros: ['O arquivo precisa ter a lista "mensalidades" (veja o modelo).'] };
+  if (!lista.length) return { erros: ['A lista "mensalidades" está vazia.'] };
+  const mes = v => { const s = String(v ?? '').trim(); return /^\d{4}-(0[1-9]|1[0-2])(-\d{2})?$/.test(s) ? s.slice(0, 7) : null; };
+  const chave = (c, k) => norm(c) + '|' + norm(k);
+  const ja = new Set([...mensais.values()].map(m => chave(m.credor, m.contrato)));
+  const erros = [], novas = [], puladas = [], semCadastro = new Set();
+  lista.forEach((x, i) => {
+    const n = `Item ${i + 1}`;
+    if (!x || typeof x !== 'object') { erros.push(`${n}: não é um objeto.`); return; }
+    const credorTxt = String(x.credor ?? '').trim().replace(/\s+/g, ' ');
+    const contrato = String(x.contrato ?? '').trim(), dia = Number(x.dia), inicio = mes(x.inicio);
+    const fim = x.fim == null || x.fim === '' ? null : mes(x.fim);
+    const valor = x.valor == null || x.valor === '' ? null : parseNum(x.valor);
+    const e = [!credorTxt && 'falta o credor', !(Number.isInteger(dia) && dia >= 1 && dia <= 31) && '"dia" deve ser de 1 a 31',
+      !inicio && '"inicio" deve ser aaaa-mm', x.fim != null && x.fim !== '' && !fim && '"fim" deve ser aaaa-mm ou null',
+      inicio && fim && fim < inicio && '"fim" antes do "inicio"', x.valor != null && x.valor !== '' && valor == null && '"valor" inválido'].filter(Boolean);
+    if (e.length) { erros.push(`${n}${credorTxt ? ' (' + credorTxt + (contrato ? ' · ' + contrato : '') + ')' : ''}: ${e.join(', ')}.`); return; }
+    const credor = credorCadastrado(credorTxt) || credorTxt;
+    if (!credorCadastrado(credorTxt)) semCadastro.add(credor);
+    const k = chave(credor, contrato);
+    if (ja.has(k)) { puladas.push(`${credor}${contrato ? ' · ' + contrato : ''}`); return; }
+    ja.add(k);
+    novas.push({ credor, contrato, descricao: String(x.descricao ?? '').trim(), valor, dia, inicio: inicio + '-01', fim: fim ? fim + '-01' : null });
+  });
+  return { erros, novas, puladas, semCadastro: [...semCadastro] };
+}
+async function importarMensais(file) {
+  const msg = $('mImpMsg'); msg.textContent = '';
+  const r = lerMensaisJSON(await file.text());
+  if (r.erros.length) { msg.textContent = 'Nada foi importado. Corrija o arquivo:\n' + r.erros.slice(0, 15).join('\n') + (r.erros.length > 15 ? `\n… e mais ${r.erros.length - 15}.` : ''); return; }
+  if (!r.novas.length) { toast(`Nada novo: as ${r.puladas.length} mensalidade(s) do arquivo já estão cadastradas.`, 4000); return; }
+  const txt = [`${r.novas.length} mensalidade(s) nova(s) serão cadastradas.`,
+    r.puladas.length && `${r.puladas.length} já cadastrada(s), serão puladas.`,
+    r.semCadastro.length && `Credor(es) fora da lista de credores: ${r.semCadastro.join(', ')}.`].filter(Boolean).join('\n');
+  if (!await confirmar('Importar mensalidades?', txt, 'Importar')) return;
+  const { data, error } = await sb.from('mensais').insert(r.novas).select();
+  if (error || !data?.length) { msg.textContent = error ? msgErro(error) : 'Só o Compras e o administrador cadastram mensalidades.'; return; }
+  data.forEach(m => mensais.set(m.id, normMensal(m)));
+  render(); toast(`${data.length} mensalidade(s) importada(s). Veja na aba Mensais.`, 4000);
+}
+$('bMensImp').onclick = () => $('fMensImp').click();
+$('fMensImp').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await importarMensais(f); };
+$('bMensModelo').onclick = () => baixar(new Blob([JSON.stringify(MODELO_MENSAIS, null, 2)], { type: 'application/json' }), 'mensalidades-modelo.json');
 $('bLocal').onclick = async () => {
   const st = await lerLocalAntigo(); if (!st) return;
   if (!await confirmar('Enviar processos deste aparelho?', 'Os processos salvos só neste aparelho vão para o servidor da equipe.', 'Enviar')) return;

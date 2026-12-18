@@ -82,3 +82,6 @@ o app lê os PDFs no próprio aparelho, sem enviá-los para leitura. PDFs digita
 ## Atualizações do banco
 Quando uma versão nova do app trouxer mudanças em `supabase/schema.sql`, cole o arquivo inteiro de novo no
 **SQL Editor** e clique em **Run** *antes* de publicar o app. Ele só acrescenta o que falta e converte os dados.
+
+Mudanças que exigem rodar o `schema.sql` de novo:
+- **17/12/2026 (capas-v27):** campo `solicitada` em `mensais_meses` (a fatura foi pedida à empresa). A função `mensais_atrasadas` deixa de contar as solicitadas como atrasadas.

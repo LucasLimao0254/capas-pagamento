@@ -1151,12 +1151,13 @@ function situacaoMensal(m, mes) {
   const p = chegadasDoMes(mes).get(m.id);
   if (p) return { st: 'chegou', p };
   const [a, b] = mes.split('-').map(Number);
-  const limite = `${mes}-${String(Math.min(m.dia, new Date(a, b, 0).getDate())).padStart(2, '0')}`;
-  const hj = hojeISO(), dias = Math.round((new Date(hj) - new Date(limite)) / 864e5);
+  // sem dia limite definido: nunca fica atrasada (fica pendente até chegar)
+  const limite = m.dia ? `${mes}-${String(Math.min(m.dia, new Date(a, b, 0).getDate())).padStart(2, '0')}` : null;
+  const hj = hojeISO(), dias = limite ? Math.round((new Date(hj) - new Date(limite)) / 864e5) : 0;
   // Fatura pedida à empresa: não conta como atrasada (já foi cobrada), mas o detalhe mostra se passou do dia
-  if (ex?.solicitada) return { st: 'solicitada', ex, limite, venceu: hj > limite, dias };
+  if (ex?.solicitada) return { st: 'solicitada', ex, limite, venceu: !!limite && hj > limite, dias };
   if (mes > mesAtual()) return { st: 'futura', limite };
-  return hj > limite ? { st: 'atrasada', limite, dias: Math.round((new Date(hj) - new Date(limite)) / 864e5) } : { st: 'pendente', limite };
+  return limite && hj > limite ? { st: 'atrasada', limite, dias: Math.round((new Date(hj) - new Date(limite)) / 864e5) } : { st: 'pendente', limite };
 }
 function faltasNoMes(mes) {
   let n = 0; for (const m of mensais.values()) if (ativaEm(m, mes) && situacaoMensal(m, mes).st === 'atrasada') n++;
@@ -1247,18 +1248,18 @@ function renderDetMensal() {
   } else if (s.st === 'solicitada') {
     st = `<div class="d"><span class="mst solicitada">${ic('solicitada')}Solicitada</span> à empresa em ${dataCurta(s.ex.em)}${s.ex.por_nome ? ` <span class="muted">· ${esc(s.ex.por_nome)}</span>` : ''}</div>
       ${s.ex.motivo ? `<div class="d">${esc(s.ex.motivo)}</div>` : ''}
-      <div class="d">${s.venceu ? `Venceu em ${dataDia(s.limite)} (${haDias(s.dias)}). A fatura ainda não chegou.` : `Chega até ${dataDia(s.limite)}.`}</div>`;
+      <div class="d">${s.venceu ? `Venceu em ${dataDia(s.limite)} (${haDias(s.dias)}). A fatura ainda não chegou.` : s.limite ? `Chega até ${dataDia(s.limite)}.` : 'Sem dia limite definido.'}</div>`;
     if (pode && !mVinc) acoes = `<button class="btn sec peq" data-mvinc="${m.id}">Vincular processo</button><button class="btn sec peq" data-mdesv="${m.id}">Desfazer solicitação</button>`;
   } else {
-    const dm = dataDia(s.limite);
-    st = `<div class="d">${s.st === 'atrasada' ? `<span class="mst atrasada">Atrasada</span> venceu em ${dm} (${haDias(s.dias)})`
-      : s.st === 'futura' ? `<span class="mst futura">A vencer</span> até ${dm}` : `<span class="mst pendente">Pendente</span> até ${dm}`}</div>`;
+    const dm = s.limite ? 'até ' + dataDia(s.limite) : '· sem dia limite definido';
+    st = `<div class="d">${s.st === 'atrasada' ? `<span class="mst atrasada">Atrasada</span> venceu em ${dataDia(s.limite)} (${haDias(s.dias)})`
+      : s.st === 'futura' ? `<span class="mst futura">A vencer</span> ${dm}` : `<span class="mst pendente">Pendente</span> ${dm}`}</div>`;
     if (pode && !mVinc) acoes = `<button class="btn cont peq" data-msol="${m.id}">${ic('solicitada')}Marcar fatura solicitada</button><button class="btn sec peq" data-mvinc="${m.id}">Vincular processo</button><button class="btn sec peq" data-mdisp="${m.id}">Dispensar este mês</button>`;
   }
   el.hidden = false;
   el.innerHTML = `<div class="t"><span>${esc(m.credor)}</span><span>${m.valor != null ? fmt(m.valor) : ''}</span>
       <button class="fechar" data-mfechar aria-label="Fechar detalhe">${ic('x')}</button></div>
-    <div class="d">${m.contrato ? 'Contrato ' + esc(m.contrato) : 'Qualquer contrato'}${m.descricao ? ' · ' + esc(m.descricao) : ''} · chega até o dia ${m.dia}</div>
+    <div class="d">${m.contrato ? 'Contrato ' + esc(m.contrato) : 'Qualquer contrato'}${m.descricao ? ' · ' + esc(m.descricao) : ''}${m.dia ? ' · chega até o dia ' + m.dia : ' · <b class="sem-dia">sem dia limite</b>'}</div>
     <h3>${nomeMes(mes).replace(/^./, c => c.toUpperCase())}</h3>
     ${st}${mVinc && pode && s.st !== 'chegou' && s.st !== 'dispensada' ? escolhaVinculo(m, mes) : ''}
     ${acoes || pode ? `<div class="acoes">${acoes}${pode ? `<button class="btn sec peq" data-medit="${m.id}">Editar mensalidade</button><button class="btn sec peq" data-mnovo="${m.id}">${ic('mais')}Outro contrato deste credor</button>` : ''}</div>` : ''}`;
@@ -1284,7 +1285,7 @@ function abrirFormMensal(id, base) {
   $('f_contrato').value = m ? m.contrato : '';
   $('f_desc').value = m ? m.descricao : '';
   $('f_valor').value = m ? fmtIn(m.valor) : '';
-  $('f_dia').value = m ? m.dia : base?.dia || 10;
+  $('f_dia').value = m ? m.dia ?? '' : base ? base.dia ?? '' : 10;
   $('f_inicio').value = m ? mesDe(m.inicio) : base?.inicio || mesAtual();
   $('f_fim').value = m && m.fim ? mesDe(m.fim) : base?.fim || '';
   $('mExcluir').hidden = !m; $('mSalvarOutro').hidden = !!m; $('mErro').textContent = '';
@@ -1308,9 +1309,9 @@ async function salvarMensal(outro) {
   const mesOk = s => /^\d{4}-\d{2}$/.test(s);
   const d = {
     credor: $('f_credor').value.trim().replace(/\s+/g, ' '), contrato: $('f_contrato').value.trim(), descricao: $('f_desc').value.trim(),
-    valor: parseNum($('f_valor').value), dia: Number($('f_dia').value), inicio: $('f_inicio').value.trim(), fim: $('f_fim').value.trim(),
+    valor: parseNum($('f_valor').value), dia: $('f_dia').value.trim() === '' ? null : Number($('f_dia').value), inicio: $('f_inicio').value.trim(), fim: $('f_fim').value.trim(),
   };
-  const erro = !d.credor ? 'Escolha o credor.' : !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31.'
+  const erro = !d.credor ? 'Escolha o credor.' : d.dia != null && !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31, ou em branco.'
     : !mesOk(d.inicio) ? 'Informe o primeiro mês (aaaa-mm).' : d.fim && !mesOk(d.fim) ? 'Último mês no formato aaaa-mm, ou em branco.'
     : d.fim && d.fim < d.inicio ? 'O último mês não pode ser antes do primeiro.' : '';
   if (erro) { $('mErro').textContent = erro; return; }
@@ -1362,7 +1363,7 @@ function renderEdMensal() {
   const box = $('edMensal'), c = editId && processos.get(editId);
   const p = c && { ...c, credor: $('e_credor').value.trim(), referente: $('e_referente').value.trim() || 'N/D', diarias: $('e_credor').value.trim() === 'Diárias' };
   const m = p && p.leitura === 'ok' && !p.diarias ? mensalDoProc(p) : null;
-  box.innerHTML = m ? `<div class="ed-mensal ok"><span class="mst chegou">Mensal</span> ${esc(m.credor)}${m.contrato ? ' · contrato ' + esc(m.contrato) : ''} · chega até o dia ${m.dia}</div>` : '';
+  box.innerHTML = m ? `<div class="ed-mensal ok"><span class="mst chegou">Mensal</span> ${esc(m.credor)}${m.contrato ? ' · contrato ' + esc(m.contrato) : ''}${m.dia ? ' · chega até o dia ' + m.dia : ''}</div>` : '';
 }
 
 /* ===================== Imagens ===================== */
@@ -2126,7 +2127,7 @@ $('fImport').onchange = async e => {
     toast(`${await importarLista(d.capas)} processo(s) importado(s).`);
   } catch (er) { toast(msgErro(er) || 'Arquivo de backup inválido.'); }
 };
-/* Importar mensalidades (JSON): lista de { credor, contrato, descricao, valor, dia, inicio: "aaaa-mm", fim: "aaaa-mm" ou null }.
+/* Importar mensalidades (JSON): lista de { credor, contrato, descricao, valor, dia (1 a 31 ou null = sem dia limite), inicio: "aaaa-mm", fim: "aaaa-mm" ou null }.
    Tudo ou nada: com qualquer erro, nada é gravado. Credor + contrato que já existe é pulado. */
 const MODELO_MENSAIS = { mensalidades: [
   { credor: 'Empresa Exemplo Ltda', contrato: '011/2026-SEMED', descricao: 'transporte escolar', valor: 15600, dia: 10, inicio: '2027-01', fim: null },
@@ -2145,10 +2146,10 @@ function lerMensaisJSON(txt) {
     const n = `Item ${i + 1}`;
     if (!x || typeof x !== 'object') { erros.push(`${n}: não é um objeto.`); return; }
     const credorTxt = String(x.credor ?? '').trim().replace(/\s+/g, ' ');
-    const contrato = String(x.contrato ?? '').trim(), dia = Number(x.dia), inicio = mes(x.inicio);
+    const contrato = String(x.contrato ?? '').trim(), dia = x.dia == null || x.dia === '' ? null : Number(x.dia), inicio = mes(x.inicio);
     const fim = x.fim == null || x.fim === '' ? null : mes(x.fim);
     const valor = x.valor == null || x.valor === '' ? null : parseNum(x.valor);
-    const e = [!credorTxt && 'falta o credor', !(Number.isInteger(dia) && dia >= 1 && dia <= 31) && '"dia" deve ser de 1 a 31',
+    const e = [!credorTxt && 'falta o credor', dia != null && !(Number.isInteger(dia) && dia >= 1 && dia <= 31) && '"dia" deve ser de 1 a 31 ou null',
       !inicio && '"inicio" deve ser aaaa-mm', x.fim != null && x.fim !== '' && !fim && '"fim" deve ser aaaa-mm ou null',
       inicio && fim && fim < inicio && '"fim" antes do "inicio"', x.valor != null && x.valor !== '' && valor == null && '"valor" inválido'].filter(Boolean);
     if (e.length) { erros.push(`${n}${credorTxt ? ' (' + credorTxt + (contrato ? ' · ' + contrato : '') + ')' : ''}: ${e.join(', ')}.`); return; }

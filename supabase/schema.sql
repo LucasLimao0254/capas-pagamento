@@ -475,7 +475,7 @@ create table if not exists public.mensais (
   contrato          text not null default '',
   descricao         text not null default '',
   valor             numeric(14,2),
-  dia               smallint not null default 10 check (dia between 1 and 31),
+  dia               smallint default 10 check (dia between 1 and 31), -- null = sem dia limite (nunca fica atrasada)
   inicio            date not null default date_trunc('month', now())::date,
   fim               date,
   criado_em         timestamptz not null default now(),
@@ -494,6 +494,9 @@ create table if not exists public.mensais_meses (
   em          timestamptz not null default now(),
   primary key (mensal_id, mes)
 );
+-- Dia limite opcional (null = ainda não definido; a mensalidade não fica atrasada)
+alter table public.mensais alter column dia drop not null;
+
 -- Cada linha é uma coisa só: dispensada, processo vinculado ou solicitada
 alter table public.mensais_meses add column if not exists solicitada boolean not null default false;
 alter table public.mensais_meses drop constraint if exists mensais_meses_check;
@@ -876,7 +879,7 @@ begin
     order by coalesce(p.data_recebimento, (p.criado_em at time zone 'America/Sao_Paulo')::date), p.criado_em
     limit 1;
     if v_pid is not null then usados := usados || v_pid;
-    elsif p_dia > v_mes + (least(m.dia, v_ultimo) - 1)
+    elsif m.dia is not null and p_dia > v_mes + (least(m.dia, v_ultimo) - 1)
       and not exists (select 1 from mensais_meses e where e.mensal_id = m.id and e.mes = v_mes and e.solicitada) then return next m;
     end if;
   end loop;

@@ -98,6 +98,26 @@ button,select,input,textarea{font:inherit;color:inherit}
 .chips button.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
 .chips .chip-sel{flex:none;width:auto;max-width:240px;min-height:40px;padding:6px 10px;font-size:13px;border-radius:6px;border-color:var(--ctl)}
 .chips .chip-sel.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
+/* Relatório: um bloco de filtros e uma barra de seleção */
+.rfil{display:flex;flex-direction:column;gap:2px}
+.rfil label{margin:0 0 4px}
+.rlinha{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;align-items:end}
+.rlinha .rtit,.rlinha .rbus{grid-column:1/-1}
+.rcampo{min-width:0}
+.rcampo select{font-size:14px;padding:8px 6px 8px 10px;min-height:42px;text-overflow:ellipsis}
+.rcampo select.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
+.rbus input[hidden]{display:none}
+.rbus:has(input[hidden]){display:none}
+.rsec{font-size:13px;color:var(--mut);margin:10px 0 4px}
+.rfil .chips{padding-bottom:4px}
+.rlimpar{grid-column:1/-1;justify-self:start;background:none;border:0;color:var(--acc-claro);font-size:13px;padding:4px 0;min-height:32px;cursor:pointer;text-decoration:underline}
+.rbarra{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
+.racoes{display:flex;gap:6px;margin-left:auto}
+.rbarra .btn.peq{padding:6px 10px;font-size:13px;min-height:36px}
+#lConta{font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rbarra{flex-wrap:nowrap}
+#lOrdem{margin-top:6px}
+.pc-so{display:none}
 input[type=text],input[type=email],input[type=password],input[type=search],input[type=date],input[type=number],input[type=month],select,textarea{width:100%;border:1px solid var(--ctl);border-radius:8px;padding:10px 12px;background:var(--card);min-height:44px;caret-color:var(--acc)}
 input:focus-visible,select:focus-visible,textarea:focus-visible{border-color:var(--acc);outline-offset:0}
 ::placeholder{color:var(--mut)}
@@ -427,6 +447,13 @@ code{color:var(--acc-claro)}
   #mover>div{max-width:520px;border-radius:12px;padding:18px 22px 22px}
   /* Relatório em duas colunas */
   #lLista{columns:2;column-gap:16px}
+  .rfil{padding:14px 16px}
+  .rlinha{grid-template-columns:repeat(2,minmax(0,300px)) 1fr}
+  .rlinha .rtit,.rlinha .rbus,.rlimpar{grid-column:auto}
+  .rlimpar{align-self:center;justify-self:start}
+  .pc-so{display:block}
+  #lBusca{max-width:none;margin:0}
+  .rfil .chips{padding-bottom:6px}
   .grupo{break-inside:avoid;margin:0 0 16px}
   .sel{cursor:pointer}
   .row>.btn.peq{flex:none}
@@ -592,15 +619,21 @@ code{color:var(--acc-claro)}
 
   <!-- RELATÓRIO (PDF) -->
   <section class="tab" id="tab-lista">
-    <div class="card">
-      <label for="titulo" style="margin-top:0">Título do PDF</label>
-      <input type="text" id="titulo" value="Pagamento">
+    <div class="card rfil">
+      <div class="rlinha">
+        <div class="rcampo rtit"><label for="titulo">Título do PDF</label><input type="text" id="titulo" value="Pagamento"></div>
+        <div class="rcampo rbus"><label for="lBusca" class="pc-so">Buscar</label><input type="search" id="lBusca" placeholder="Credor, empenho, referente…" hidden></div>
+      </div>
+      <div class="rsec">Mostrar</div>
+      <div class="chips" id="lChips" role="group" aria-label="Filtros"></div>
+      <div class="rlinha" id="lOrdem" role="group" aria-label="Período e ordem"></div>
     </div>
-    <input type="search" id="lBusca" aria-label="Buscar na lista" placeholder="Buscar credor, empenho, referente…" hidden>
-    <div class="chips mt" id="lChips" role="group" aria-label="Filtros"></div>
-    <div class="row" style="margin-bottom:4px">
-      <button class="btn sec peq" id="bSelVis">Marcar todos</button>
-      <button class="btn sec peq" id="bLimpar">Desmarcar todos</button>
+    <div class="rbarra">
+      <span id="lConta" class="muted"></span>
+      <span class="racoes">
+        <button class="btn sec peq" id="bSelVis">Marcar todos</button>
+        <button class="btn sec peq" id="bLimpar">Desmarcar</button>
+      </span>
     </div>
     <div id="lLista"></div>
     <div class="barra" id="barra" hidden>

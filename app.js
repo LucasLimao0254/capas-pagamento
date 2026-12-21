@@ -440,10 +440,45 @@ function podarSelecao() {
   for (const id of selecao) if (!processos.has(id) || processos.get(id).leitura !== 'ok') { selecao.delete(id); mudou = true; }
   if (mudou) salvarSelecao();
 }
+// Relatório: período (pela data de lançamento) e ordem, guardados no aparelho
+let relPer = ls.get('relPer', 'todos'), relOrd = ls.get('relOrd', 'recente');
+const PERIODOS = [['todos', 'Qualquer data'], ['7d', 'Últimos 7 dias'], ['30d', 'Últimos 30 dias'], ['mes', 'Este mês'], ['mesant', 'Mês passado'], ['ano', 'Este ano']];
+const ORDENS = [['recente', 'Mais recentes'], ['antigo', 'Mais antigos'], ['credor', 'Credor (A a Z)'], ['maior', 'Maior valor'], ['menor', 'Menor valor']];
+function noPeriodo(c, per) {
+  if (per === 'todos') return true;
+  const d = dataLocal(c.criado_em), hj = hojeISO();
+  if (per === '7d' || per === '30d') { const x = new Date(hj + 'T12:00'); x.setDate(x.getDate() - (per === '7d' ? 6 : 29)); return d >= x.toISOString().slice(0, 10); }
+  if (per === 'mes') return d.slice(0, 7) === hj.slice(0, 7);
+  if (per === 'ano') return d.slice(0, 4) === hj.slice(0, 4);
+  const x = new Date(hj.slice(0, 7) + '-15T12:00'); x.setMonth(x.getMonth() - 1);
+  return d.slice(0, 7) === x.toISOString().slice(0, 7); // mês passado
+}
+const dataLocal = iso => { const d = new Date(iso); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+function visLista() {
+  const vis = filtrar(filtros.l).filter(c => c.leitura === 'ok' && noPeriodo(c, relPer));
+  const cmp = {
+    recente: (a, b) => b.criado_em.localeCompare(a.criado_em),
+    antigo: (a, b) => a.criado_em.localeCompare(b.criado_em),
+    credor: (a, b) => (a.credor || '~').localeCompare(b.credor || '~', 'pt-BR') || b.criado_em.localeCompare(a.criado_em),
+    maior: (a, b) => montante(b) - montante(a) || b.criado_em.localeCompare(a.criado_em),
+    menor: (a, b) => montante(a) - montante(b) || b.criado_em.localeCompare(a.criado_em),
+  }[relOrd] || ((a, b) => b.criado_em.localeCompare(a.criado_em));
+  return vis.sort(cmp);
+}
+const selHtml = (attr, id, rot, val, opcoes, ativo) => `<div class="rcampo"><label for="${id}">${rot}</label><select id="${id}" class="${ativo ? 'on' : ''}" ${attr}>${opcoes.map(([v, t]) => `<option value="${v}"${val === v ? ' selected' : ''}>${t}</option>`).join('')}</select></div>`;
 function renderLista() {
   $('lChips').innerHTML = chipsHtml(filtros.l, [['abertos', 'Em andamento']]);
-  const vis = filtrar(filtros.l).filter(c => c.leitura === 'ok');
-  // agrupado por credor, como sai no PDF, com quantos estão marcados e o subtotal marcado
+  const mexido = relPer !== 'todos' || relOrd !== 'recente' || filtros.l.f !== 'todos';
+  $('lOrdem').innerHTML = selHtml('data-lper', 'lPer', 'Lançados em', relPer, PERIODOS, relPer !== 'todos') +
+    selHtml('data-lord', 'lOrd', 'Ordenar por', relOrd, ORDENS, relOrd !== 'recente') +
+    (mexido ? '<button class="rlimpar" data-lpad>Limpar filtros</button>' : '');
+  const vis = visLista();
+  const nMarc = vis.filter(c => selecao.has(c.id)).length;
+  $('lConta').textContent = vis.length ? `${vis.length} processo${vis.length > 1 ? 's' : ''}` : ''; // os marcados aparecem na barra de baixo
+  $('bSelVis').disabled = !vis.length || nMarc === vis.length;
+  $('bLimpar').disabled = !selecao.size;
+  // agrupado por credor, como sai no PDF, com quantos estão marcados e o subtotal marcado;
+  // os grupos seguem a ordem escolhida (pelo primeiro processo de cada credor nessa ordem)
   const grupos = new Map();
   for (const c of vis.slice(0, limites.l)) {
     const k = (c.credor || '(sem credor)').trim();
@@ -465,7 +500,7 @@ function renderLista() {
         </div></label>`;
       }).join('')}
     </section>`;
-  }).join('') + botaoMais('l', vis.length) : `<div class="vazio">Nenhum processo lido neste filtro.</div>`;
+  }).join('') + botaoMais('l', vis.length) : `<div class="vazio">Nenhum processo lido neste filtro${relPer !== 'todos' ? ' e período' : ''}.</div>`;
   const sel = [...selecao].map(id => processos.get(id)).filter(Boolean);
   $('barra').hidden = !sel.length;
   document.body.classList.toggle('combarra', !!sel.length && abaAtual === 'lista'); // o aviso sobe para não cobrir a barra
@@ -1909,7 +1944,18 @@ $('lLista').addEventListener('change', e => {
   if (c.checked) selecao.add(c.dataset.chk); else selecao.delete(c.dataset.chk);
   salvarSelecao(); renderLista();
 });
-$('bSelVis').onclick = () => { filtrar(filtros.l).filter(c => c.leitura === 'ok').forEach(c => selecao.add(c.id)); salvarSelecao(); renderLista(); };
+$('bSelVis').onclick = () => { visLista().forEach(c => selecao.add(c.id)); salvarSelecao(); renderLista(); };
+$('lOrdem').addEventListener('change', e => {
+  const s = e.target;
+  if (s.matches('[data-lper]')) ls.set('relPer', relPer = s.value);
+  else if (s.matches('[data-lord]')) ls.set('relOrd', relOrd = s.value);
+  else return;
+  limites.l = POR_PAGINA; renderLista();
+});
+$('lOrdem').addEventListener('click', e => {
+  if (!e.target.closest('[data-lpad]')) return;
+  ls.set('relPer', relPer = 'todos'); ls.set('relOrd', relOrd = 'recente'); filtros.l.f = 'todos'; limites.l = POR_PAGINA; renderLista();
+});
 $('bLimpar').onclick = () => { selecao.clear(); salvarSelecao(); renderLista(); };
 $('bPdf').onclick = compartilharPDF;
 $('titulo').value = ls.get('titulo', 'Pagamento');

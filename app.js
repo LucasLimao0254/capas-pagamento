@@ -1748,10 +1748,14 @@ async function compartilharPDF() {
   const nome = `${titulo.replace(/[\\/:*?"<>|]/g, '')} ${hoje().replace(/\//g, '-')}.pdf`;
   const blob = doc.output('blob');
   const file = new File([blob], nome, { type: 'application/pdf' });
+  // Celular e tablet (toque): abre o compartilhar (WhatsApp etc.). Computador (mouse): baixa direto,
+  // pois o Windows também aceita compartilhar e abria a janela dele em vez de salvar o arquivo.
+  const toque = matchMedia('(pointer: coarse)').matches;
   try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); return; }
+    if (toque && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); return; }
   } catch (e) { if (e.name === 'AbortError') return; }
   baixar(blob, nome);
+  toast('PDF baixado: ' + nome);
 }
 function baixar(blob, nome) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome;

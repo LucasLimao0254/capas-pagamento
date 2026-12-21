@@ -124,6 +124,10 @@ alter table public.processos add column if not exists irrf_recolhido_em date;
 alter table public.processos add column if not exists data_recebimento date;
 -- Quando o servidor começou a ler a capa (evita duas leituras da mesma foto ao mesmo tempo).
 alter table public.processos add column if not exists leitura_pedida_em timestamptz;
+-- Como foi encaminhado para pagamento: processo físico ou foto enviada (gravado pelo botão de etapa).
+alter table public.processos add column if not exists forma_envio text;
+alter table public.processos drop constraint if exists processos_forma_envio_check;
+alter table public.processos add constraint processos_forma_envio_check check (forma_envio in ('fisico', 'foto'));
 create index if not exists processos_criado_em_idx on public.processos (criado_em desc);
 create index if not exists processos_foto_hash_idx on public.processos (foto_hash);
 
@@ -160,6 +164,11 @@ update public.status_historico set
   para = case para when 'recebido' then 'montagem' when 'pendente_certidao' then 'controle' when 'pendente_pagamento' then 'pagamento' when 'pago' then 'pos_pagamento' when 'devolvido' then 'correcao' else para end
   where de in ('recebido','pendente_certidao','pendente_pagamento','pago','devolvido') or para in ('recebido','pendente_certidao','pendente_pagamento','pago','devolvido');
 create index if not exists status_historico_proc_idx on public.status_historico (processo_id, em);
+-- Preenche a forma de envio dos processos antigos pelo último encaminhamento ao pagamento (texto da observação).
+update public.processos p set forma_envio = case when h.obs like 'Processo físico%' then 'fisico' else 'foto' end
+  from (select distinct on (processo_id) processo_id, obs from public.status_historico where para = 'pagamento' and de in ('controle', 'controle_corrigido') order by processo_id, id desc) h
+  where h.processo_id = p.id and p.forma_envio is null and p.status in ('pagamento', 'pos_pagamento', 'concluido')
+    and (h.obs like 'Processo físico%' or h.obs like 'Foto enviada%');
 
 -- ============ Regras automáticas ============
 create or replace function public.processos_antes() returns trigger
@@ -182,7 +191,7 @@ begin
     new.status_por_nome := public.nome_usuario();
     -- Pagamento e recolhimentos só pelos botões; a foto é ligada depois do envio (veja abaixo).
     new.status_em := now();
-    new.pago_em := null; new.iss_recolhido_em := null; new.irrf_recolhido_em := null;
+    new.pago_em := null; new.iss_recolhido_em := null; new.irrf_recolhido_em := null; new.forma_envio := null;
     new.foto_path := null; new.leitura_pedida_em := null;
     if not public.sou_admin() then new.criado_em := now(); end if; -- o administrador importa backups com a data original
   else
@@ -190,6 +199,7 @@ begin
     new.id := old.id;
     new.criado_em := old.criado_em; new.criado_por := old.criado_por; new.criado_por_nome := old.criado_por_nome;
     new.foto_hash := old.foto_hash; new.leitura_pedida_em := old.leitura_pedida_em;
+    if not movendo then new.forma_envio := old.forma_envio; end if; -- só pelos botões de etapa
     if new.status is distinct from old.status then
       new.status_em := now();
       new.status_por_nome := public.nome_usuario();
@@ -263,7 +273,9 @@ begin
   perform set_config('app.movendo', 'sim', true);
   perform set_config('app.obs', coalesce(trim(p_obs), ''), true);
   update processos set status = p_para,
-    pago_em = case when p_para = 'pos_pagamento' then p_pago_em else pago_em end
+    pago_em = case when p_para = 'pos_pagamento' then p_pago_em else pago_em end,
+    forma_envio = case when p_para <> 'pagamento' then forma_envio
+      when p_obs like 'Processo físico%' then 'fisico' when p_obs like 'Foto enviada%' then 'foto' else forma_envio end
     where id = p_id returning * into r;
   perform set_config('app.movendo', '', true);
   perform set_config('app.obs', '', true);
@@ -286,7 +298,8 @@ begin
   perform set_config('app.movendo', 'sim', true);
   perform set_config('app.obs', 'Desfeito: volta para a etapa anterior', true);
   update processos set status = ult.de,
-    pago_em = case when atual = 'pos_pagamento' then null else pago_em end
+    pago_em = case when atual = 'pos_pagamento' then null else pago_em end,
+    forma_envio = case when atual = 'pagamento' then null else forma_envio end
     where id = p_id returning * into r;
   perform set_config('app.movendo', '', true);
   perform set_config('app.obs', '', true);

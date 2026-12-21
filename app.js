@@ -279,6 +279,7 @@ function passaFiltro(c, f) {
   if (f === 'parados') return parado(c);
   if (f === 'retencoes') return retPendentes(c).length > 0;
   if (f === 'abertos') return c.status !== 'concluido';
+  if (f === 'foto_enviada') return c.status === 'pagamento' && c.forma_envio === 'foto'; // 7.1: subetapa do 7
   return c.status === f;
 }
 function filtrar(fl) {
@@ -292,9 +293,11 @@ function chipsHtml(fl, extras) {
   const todos = [...processos.values()];
   const n = f => todos.filter(c => passaFiltro(c, f)).length;
   const chip = (f, txt) => `<button data-f="${f}" class="${fl.f === f ? 'on' : ''}">${txt} (${n(f)})</button>`;
-  const etapa = ETAPAS.some(e => e.id === fl.f);
+  const etapa = ETAPAS.some(e => e.id === fl.f) || fl.f === 'foto_enviada';
+  const opc = (v, t) => `<option value="${v}"${fl.f === v ? ' selected' : ''}>${t} (${n(v)})</option>`;
   return chip('todos', 'Todos') + extras.map(([f, t]) => chip(f, t)).join('') +
-    `<select class="chip-sel${etapa ? ' on' : ''}" data-fsel aria-label="Filtrar por etapa"><option value="">Por etapa…</option>${ETAPAS.map(e => `<option value="${e.id}"${fl.f === e.id ? ' selected' : ''}>${e.n}. ${esc(e.label)} (${n(e.id)})</option>`).join('')}</select>`;
+    `<select class="chip-sel${etapa ? ' on' : ''}" data-fsel aria-label="Filtrar por etapa"><option value="">Por etapa…</option>${ETAPAS.map(e => opc(e.id, `${e.n}. ${esc(e.label)}`) +
+      (e.id === 'pagamento' ? opc('foto_enviada', `${e.n}.1. Foto enviada`) : '')).join('')}</select>`;
 }
 
 /* ===================== Renderização: Processos ===================== */

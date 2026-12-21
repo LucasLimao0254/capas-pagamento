@@ -86,3 +86,4 @@ Quando uma versão nova do app trouxer mudanças em `supabase/schema.sql`, cole 
 Mudanças que exigem rodar o `schema.sql` de novo:
 - **17/12/2026 (capas-v27):** campo `solicitada` em `mensais_meses` (a fatura foi pedida à empresa). A função `mensais_atrasadas` deixa de contar as solicitadas como atrasadas.
 - **18/12/2026 (capas-v28):** o dia limite das mensalidades (`mensais.dia`) passa a ser opcional. Sem dia, a mensalidade nunca fica atrasada; `mensais_atrasadas` ignora essas.
+- **21/12/2026 (capas-v31):** campo `forma_envio` em `processos` (`fisico` ou `foto`), gravado por `mover_processo` ao encaminhar para pagamento e apagado por `desfazer_movimento`; os processos antigos são preenchidos pelo histórico. Usado na opção "7.1. Foto enviada" do filtro "Por etapa".

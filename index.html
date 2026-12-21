@@ -219,6 +219,16 @@ nav .marca{display:none}
 .mtab tr.mgrp th{padding:12px 12px 0;text-align:left;font-size:14.5px;font-weight:600;color:var(--txt)}
 .sem-dia{color:var(--warn);font-weight:600}
 .mgtit{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mtog{display:flex;align-items:center;gap:8px;flex:1;min-width:0;min-height:44px;padding:4px 0;border:0;background:none;color:var(--txt);text-align:left;font:inherit;cursor:pointer}
+.mtog>.ic{flex:none;width:18px;height:18px;margin:0;color:var(--mut);transition:transform .15s}
+.mtog[aria-expanded="false"]>.ic{transform:rotate(-90deg)}
+.mtog>span{min-width:0}
+.mtog .mtn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:14.5px;font-weight:600;line-height:1.2;overflow-wrap:anywhere}
+.mtog small{display:block;font-size:12px;font-weight:400;color:var(--mut)}
+.mtog small b{font-weight:500;color:var(--err)}
+.mtab tr.mrec th{padding-left:12px;text-align:left}
+.mtodos{display:flex;justify-content:flex-end;padding:8px 12px 0}
+.mtodos .btn .ic{width:16px;height:16px}
 .mgtit .btn{flex:none;min-height:40px;padding:6px 12px;font-size:13.5px}
 .mtab tr.mgrp small{display:block;font-size:12px;font-weight:400;color:var(--mut)}
 .mtab tr.mgrp small b{font-weight:500;color:var(--err)}
@@ -440,6 +450,7 @@ code{color:var(--acc-claro)}
   <symbol id="i-solicitada" viewBox="0 0 24 24"><path d="M3 7.5V17a2 2 0 0 0 2 2h9M3 7.5A1.5 1.5 0 0 1 4.5 6h15A1.5 1.5 0 0 1 21 7.5V12M3 7.5l9 6 9-6M17 15.5h5M19.5 13l2.5 2.5-2.5 2.5"/></symbol>
   <symbol id="i-ant" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="i-prox" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-abaixo" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
   <symbol id="i-moeda" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5C14 8.6 13.1 8 12 8c-1.4 0-2.5.8-2.5 2s1 1.6 2.5 2 2.5.9 2.5 2-1.1 2-2.5 2c-1.1 0-2-.6-2.5-1.5M12 6.5V8M12 16v1.5"/></symbol>
   <symbol id="i-nota" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>

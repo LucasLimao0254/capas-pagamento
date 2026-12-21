@@ -1169,6 +1169,11 @@ let mMes = mesAtual();   // último mês da grade
 let mFormId;             // undefined = formulário fechado · null = nova · número = editando
 let mSel = null;         // célula aberta no detalhe: { id, mes }
 let mVinc = false;       // escolha de processo aberta no detalhe
+let mRecolhidos = new Set(ls.get('mRecolhidos', [])); // credores (norm) com a lista de contratos recolhida
+const guardarRecolhidos = () => ls.set('mRecolhidos', [...mRecolhidos]);
+// Resumo de um mês para o credor recolhido: a pior situação manda na cor
+const PLUR_MST = { chegou: 'Chegaram', pendente: 'Pendentes', atrasada: 'Atrasadas', solicitada: 'Solicitadas', futura: 'A vencer', dispensada: 'Dispensadas' };
+const PIOR_MST = ['atrasada', 'pendente', 'solicitada', 'futura', 'chegou', 'dispensada'];
 const ROT_MST = { chegou: 'Chegou', pendente: 'Pendente', atrasada: 'Atrasada', solicitada: 'Solicitada', futura: 'A vencer', dispensada: 'Dispensada' };
 const abrevMes = m => MESES[Number(m.slice(5)) - 1].slice(0, 3).replace(/^./, c => c.toUpperCase());
 const nMesesGrade = () => pc ? 12 : 2; // celular: mês atual e o anterior
@@ -1207,15 +1212,28 @@ function renderMensais() {
   const lg = [...grupos.values()];
   lg.forEach(g => { g.linhas.sort((x, y) => (!atras(x) - !atras(y)) || x.m.contrato.localeCompare(y.m.contrato, 'pt-BR', { numeric: true })); g.atras = g.linhas.filter(atras).length; });
   lg.sort((x, y) => (!x.atras - !y.atras) || x.credor.localeCompare(y.credor, 'pt-BR'));
+  // aberto, a não ser que tenha sido recolhido; a célula escolhida no detalhe mantém o grupo aberto
+  lg.forEach(g => { g.k = norm(g.credor); g.aberto = !mRecolhidos.has(g.k) || g.linhas.some(l => mSel && l.m.id === mSel.id); });
+  const multi = lg.filter(g => g.linhas.length > 1), todosAbertos = multi.every(g => g.aberto);
   const linhas = lg.flatMap(g => g.linhas);
   const contratoTxt = m => m.contrato ? 'Contrato ' + esc(m.contrato) : 'Qualquer contrato';
   const linhaHtml = ({ m, sts }, sub) => `<tr><th scope="row"><button class="mnome${sub ? ' sub' : ''}" data-mlin="${m.id}">${sub
       ? `<span>${contratoTxt(m)}</span>${m.descricao ? `<small>${esc(m.descricao)}</small>` : ''}`
       : `<span>${esc(m.credor)}</span><small>${contratoTxt(m)}${m.descricao ? ' · ' + esc(m.descricao) : ''}</small>`}</button></th>${sts.map((s, i) => celulaMensal(m, meses[i], s)).join('')}</tr>`;
+  const resumoCel = (g, i) => {
+    const sts = g.linhas.map(l => l.sts[i]).filter(Boolean); if (!sts.length) return '<td></td>';
+    const n = {}; sts.forEach(s => n[s.st] = (n[s.st] || 0) + 1);
+    const pior = PIOR_MST.find(k => n[k]);
+    const txt = PIOR_MST.filter(k => n[k]).map(k => `${n[k]} ${(n[k] === 1 ? ROT_MST : PLUR_MST)[k].toLowerCase()}`).join(', ');
+    const marca = pior === 'atrasada' ? n.atrasada : pior === 'chegou' ? ic('ok') : pior === 'solicitada' ? ic('solicitada') : pior === 'dispensada' ? '–' : '';
+    return `<td><button class="mc ${pior}" data-mtog="${g.k}" aria-label="${esc(g.credor)}, ${nomeMes(meses[i])}: ${txt}. Expandir" title="${nomeMes(meses[i])}: ${txt}">${marca}</button></td>`;
+  };
+  const togHtml = (g, aberto) => `<button class="mtog" data-mtog="${g.k}" aria-expanded="${aberto}" aria-label="${aberto ? 'Recolher' : 'Expandir'} os contratos de ${esc(g.credor)}">${ic('abaixo')}<span><span class="mtn">${esc(g.credor)}</span><small>${g.linhas.length} contratos${g.atras ? ` · <b>${g.atras} com atraso</b>` : ''}</small></span></button>`;
   const grupoHtml = g => g.linhas.length === 1 ? `<tbody>${linhaHtml(g.linhas[0], false)}</tbody>`
-    : `<tbody class="mg"><tr class="mgrp"><th colspan="${meses.length + 1}" scope="rowgroup"><div class="mgtit"><div>${esc(g.credor)}<small>${g.linhas.length} contratos${g.atras ? ` · <b>${g.atras} com atraso</b>` : ''}</small></div>${pode ? `<button class="btn cont peq" data-mnovo="${g.linhas[0].m.id}" aria-label="Novo contrato de ${esc(g.credor)}">${ic('mais')}Contrato</button>` : ''}</div></th></tr>${g.linhas.map(l => linhaHtml(l, true)).join('')}</tbody>`;
+    : !g.aberto ? `<tbody class="mg rec"><tr class="mrec"><th scope="row">${togHtml(g, false)}</th>${meses.map((_, i) => resumoCel(g, i)).join('')}</tr></tbody>`
+    : `<tbody class="mg"><tr class="mgrp"><th colspan="${meses.length + 1}" scope="rowgroup"><div class="mgtit">${togHtml(g, true)}${pode ? `<button class="btn cont peq" data-mnovo="${g.linhas[0].m.id}" aria-label="Novo contrato de ${esc(g.credor)}">${ic('mais')}Contrato</button>` : ''}</div></th></tr>${g.linhas.map(l => linhaHtml(l, true)).join('')}</tbody>`;
   if (mSel && !(mensais.get(mSel.id) && ativaEm(mensais.get(mSel.id), mSel.mes))) { mSel = null; mVinc = false; }
-  $('mLista').innerHTML = linhas.length ? `<div class="card mgrd"><table class="mtab">
+  $('mLista').innerHTML = linhas.length ? `<div class="card mgrd">${multi.length ? `<div class="mtodos"><button class="btn sec peq" data-mtodos="${todosAbertos ? 'rec' : 'exp'}">${ic('abaixo')}${todosAbertos ? 'Recolher todas as empresas' : 'Expandir todas as empresas'}</button></div>` : ''}<table class="mtab">
     <colgroup><col>${meses.map(() => '<col class="mm">').join('')}</colgroup>
     <thead><tr><th class="mcol" scope="col">Credor</th>${meses.map((mm, i) => `<th scope="col"${mm === hoje ? ' class="hoje"' : ''}>${abrevMes(mm)}${i === 0 || mm.endsWith('-01') ? `<small>${mm.slice(2, 4)}</small>` : ''}</th>`).join('')}</tr></thead>
     ${lg.map(grupoHtml).join('')}</table>
@@ -1934,6 +1952,20 @@ function escolherCelula(id, mes) {
   if (mSel) $('mDet').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 $('mLista').addEventListener('click', e => {
+  const t = e.target.closest('[data-mtog]');
+  if (t) {
+    const k = t.dataset.mtog, abrir = mRecolhidos.has(k);
+    if (abrir) mRecolhidos.delete(k); else { mRecolhidos.add(k); if (mSel && norm(mensais.get(mSel.id)?.credor) === k) { mSel = null; mVinc = false; } }
+    guardarRecolhidos(); renderMensais();
+    $('mLista').querySelector(`[data-mtog="${CSS.escape(k)}"].mtog`)?.focus({ preventScroll: true });
+    return;
+  }
+  const td = e.target.closest('[data-mtodos]');
+  if (td) {
+    const ks = new Set([...mensais.values()].map(m => norm(m.credor)));
+    if (td.dataset.mtodos === 'rec') { ks.forEach(k => mRecolhidos.add(k)); mSel = null; mVinc = false; } else mRecolhidos.clear();
+    guardarRecolhidos(); renderMensais(); return;
+  }
   const n = e.target.closest('[data-mnovo]'); if (n) { novoContratoDoCredor(Number(n.dataset.mnovo)); return; }
   const c = e.target.closest('[data-mcel]');
   if (c) { const [id, mes] = c.dataset.mcel.split('|'); escolherCelula(Number(id), mes); return; }

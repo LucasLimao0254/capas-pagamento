@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '33';
+const VERSAO = '34';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -1115,7 +1115,7 @@ function renderAjustes() {
   $('boxModelo').hidden = !perf.admin;
   $('boxInstalar').hidden = !(ehIOS() && !instalado());
   renderPush();
-  $('bImport').hidden = !podeLancar(); // importar cria processos, e só o Compras (ou o administrador) cria
+  $('boxBackup').hidden = !podeLancar(); // importar cria processos, e só o Compras (ou o administrador) cria
   $('boxMensImp').hidden = !podeMensais();
   if (!perf.admin) return;
   // pendência: sem setor (não vê/mexe em nada) ou sem nome (vai preencher no primeiro acesso)

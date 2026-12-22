@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="33">
+<html lang="pt-BR" data-versao="34">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -405,12 +405,32 @@ nav button{position:relative}
 @media (max-width:599px){.mgrade .mes{grid-column:1/-1}}
 input[type=month]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;text-align:left}
 input[type=month]::-webkit-date-and-time-value{text-align:left}
+/* Ajustes: seções em linhas; no computador o controle fica numa coluna à direita, sempre da mesma largura */
+.ajh{display:flex;align-items:center;gap:8px;margin:22px 2px 8px;font-size:15px;font-weight:600}
+#tab-ajustes>.ajh:first-child{margin-top:4px}
+.ajh .tag{margin:0}
+.card.ajg{padding:0 14px;margin:0}
+.ajl{display:flex;flex-direction:column;gap:10px;padding:14px 0}
+.ajl+.ajl{border-top:1px solid var(--lin)}
+.ajt{flex:1;min-width:0}
+.ajt>b,.ajt>label{display:block;margin:0;font-size:14.5px;font-weight:500;color:var(--txt)}
+.ajt p{margin:2px 0 0}
+.ajt .check{margin:8px 0 0;min-height:36px}
+.ajc{display:flex;gap:8px}
+.ajc>.btn{flex:1;padding-left:10px;padding-right:10px}
+.ajc>input{flex:1;min-width:0}
+.ajc>input+.btn{flex:none;min-width:96px}
+.ajc:not(:has(>:not([hidden]))){display:none}
+.ajn{margin:0;padding:12px 0}
+.ajb{padding:14px 0}
+.ajsair{margin:20px 0 4px;display:flex}
+.ajsair .btn{flex:1}
 /* Credores cadastrados */
 .credor{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--lin)}
 .credor:first-child{border-top:0}
 .credor .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
 .credor .btn{flex:none}
-#crLista{max-height:440px;overflow:auto;margin-top:8px}
+#crLista{max-height:440px;overflow:auto;margin:0 -14px;padding:0 14px;border-top:1px solid var(--lin);scrollbar-width:thin}
 .dica-credor{font-size:12.5px;color:var(--mut);margin-top:4px}
 .dica-credor b{color:var(--txt);font-weight:500}
 button.link{border:0;background:none;color:var(--acc-txt);padding:0 2px;font:inherit;text-decoration:underline;cursor:pointer}
@@ -419,7 +439,7 @@ button.link{border:0;background:none;color:var(--acc-txt);padding:0 2px;font:inh
 .pessoa .c{flex:1;min-width:0;font-size:14px;overflow-wrap:anywhere}
 .pessoa select{width:172px;flex:none;min-height:44px;padding:6px 8px;font-size:15px}
 .pessoa label{margin:0;display:flex;align-items:center;gap:4px;font-size:12.5px;min-height:44px}
-.pessoa label input{accent-color:var(--acc)}
+.pessoa label input{accent-color:var(--acc);width:18px;height:18px;margin:0}
 .pessoa.pend{background:var(--warn-linha);margin:0 -14px;padding:8px 14px}
 .pessoa.pend select{border-color:var(--warn)}
 .pessoa .pend-txt{flex-basis:100%;font-size:12.5px;color:var(--warn)}
@@ -550,10 +570,19 @@ code{color:var(--acc-claro)}
   .row>.btn.peq{flex:none}
   .barra{left:232px;bottom:0;max-width:none;padding:12px 28px}
   #tab-lista{padding-bottom:80px}
-  /* Ajustes em duas colunas */
-  #tab-ajustes.on{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row dense;gap:0 16px;align-items:start}
-  #boxAdmin{grid-column:1/-1}
-  #tab-ajustes>.row{grid-column:1/-1;max-width:260px}
+  /* Ajustes: descrição à esquerda, controle de 340px à direita */
+  #tab-ajustes{max-width:1100px}
+  .card.ajg{padding:0 18px}
+  .ajl{flex-direction:row;align-items:center;gap:32px}
+  .ajc{flex:none;width:340px}
+  .ajc>.btn{min-height:44px}
+  .ajb input{max-width:none}
+  .pessoa{gap:12px;padding:10px 0}
+  .pessoa select{width:240px;padding:10px 12px;font-size:16px}
+  .pessoa label{width:88px;gap:8px;font-size:13px}
+  .credor .btn{width:166px}
+  #crLista{margin:0 -18px;padding:0 7px 0 18px;scrollbar-gutter:stable}
+  .ajsair .btn{flex:none;min-width:166px}
   #toast{bottom:28px;left:calc(50% + 116px)}
   body.combarra #toast{bottom:92px}
 }
@@ -727,73 +756,72 @@ code{color:var(--acc-claro)}
 
   <!-- AJUSTES -->
   <section class="tab" id="tab-ajustes">
-    <div class="card">
-      <b>Sua conta</b>
-      <p class="muted" id="aEmail"></p>
-      <label for="aNome">Seu nome</label>
-      <input type="text" id="aNome" autocomplete="name">
-      <div class="row mt"><button class="btn sec" id="bSalvarNome">Salvar nome</button></div>
+    <!-- Cada ajuste é uma linha (.ajl): explicação à esquerda (.ajt) e controle à direita (.ajc), todos na mesma coluna -->
+    <h2 class="ajh">Conta e aparelho</h2>
+    <div class="card ajg">
+      <div class="ajl">
+        <div class="ajt"><label for="aNome">Seu nome</label><p class="muted" id="aEmail"></p></div>
+        <div class="ajc"><input type="text" id="aNome" autocomplete="name"><button class="btn sec" id="bSalvarNome" aria-label="Salvar nome">Salvar</button></div>
+      </div>
+      <div class="ajl" id="boxPush">
+        <div class="ajt"><b>Notificações neste aparelho</b><p class="muted" id="pushEstado"></p>
+          <div id="pushAvisos"></div><div id="pushErro" class="aviso" role="alert"></div></div>
+        <div class="ajc"><button class="btn" id="bPushAtivar" hidden>Ativar notificações</button><button class="btn sec" id="bPushTeste" hidden>Enviar teste</button><button class="btn sec" id="bPushDesativar" hidden>Desativar</button></div>
+      </div>
+      <div class="ajl">
+        <div class="ajt"><label for="diasParado">Processo parado</label><p class="muted">Avisar quando ficar na mesma etapa há mais de</p></div>
+        <div class="ajc"><select id="diasParado">
+          <option value="2">2 dias</option><option value="3">3 dias</option><option value="5">5 dias</option>
+          <option value="7">7 dias</option><option value="10">10 dias</option><option value="15">15 dias</option>
+        </select></div>
+      </div>
+      <div class="ajl" id="boxModelo" hidden>
+        <div class="ajt"><label for="modelo">Leitura das capas</label><p class="muted">Modelo usado neste aparelho</p></div>
+        <div class="ajc"><select id="modelo">
+          <option value="claude-opus-5-5">Opus 5.5 (mais preciso)</option>
+          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
+          <option value="claude-haiku-5-5">Haiku 5.5 (mais econômico)</option>
+        </select></div>
+      </div>
+      <div class="ajl" id="boxInstalar" hidden>
+        <div class="ajt"><b>Instalar no iPhone</b><p class="muted">No Safari: Compartilhar → Adicionar à Tela de Início.</p></div>
+      </div>
     </div>
-    <div class="card" id="boxPush">
-      <b>Notificações neste aparelho</b>
-      <p class="muted" id="pushEstado"></p>
-      <div id="pushAvisos"></div>
-      <div id="pushErro" class="aviso" role="alert"></div>
-      <div class="row mt"><button class="btn" id="bPushAtivar" hidden>Ativar notificações</button><button class="btn sec" id="bPushTeste" hidden>Enviar teste</button><button class="btn sec" id="bPushDesativar" hidden>Desativar</button></div>
+    <div id="boxAdmin" hidden>
+      <h2 class="ajh">Equipe <span class="tag am" id="aPend" hidden></span></h2>
+      <div class="card ajg">
+        <p class="muted ajn">Sem setor, a pessoa só consulta. Contas novas: Supabase → Authentication → Users.</p>
+        <div id="aEquipe"></div>
+      </div>
     </div>
-    <div class="card" id="boxAdmin" hidden>
-      <div class="titulo-box"><b>Equipe</b><span class="tag am" id="aPend" hidden></span></div>
-      <p class="muted">Sem setor, a pessoa só consulta. Contas novas: Supabase → Authentication → Users.</p>
-      <div id="aEquipe"></div>
-    </div>
-    <div class="card" id="boxCredores">
-      <div class="titulo-box"><b>Credores cadastrados</b><span class="muted" id="cTotal"></span></div>
-      <input type="search" class="mt" id="crBusca" placeholder="Buscar credor…" aria-label="Buscar credor">
+    <h2 class="ajh">Credores <span class="muted" id="cTotal"></span></h2>
+    <div class="card ajg" id="boxCredores">
+      <div class="ajb"><input type="search" id="crBusca" placeholder="Buscar credor…" aria-label="Buscar credor"></div>
       <div id="crLista"></div>
     </div>
-    <div class="card">
-      <b>Alertas</b>
-      <label for="diasParado">Avisar processo parado na mesma etapa há mais de</label>
-      <select id="diasParado">
-        <option value="2">2 dias</option><option value="3">3 dias</option><option value="5">5 dias</option>
-        <option value="7">7 dias</option><option value="10">10 dias</option><option value="15">15 dias</option>
-      </select>
-    </div>
-    <div class="card" id="boxModelo" hidden>
-      <b>Leitura das capas</b>
-      <label for="modelo">Modelo usado neste aparelho</label>
-      <select id="modelo">
-        <option value="claude-opus-5-5">Opus 5.5 (mais preciso)</option>
-        <option value="claude-sonnet-5-5">Sonnet 5.5</option>
-        <option value="claude-haiku-5-5">Haiku 5.5 (mais econômico)</option>
-      </select>
-    </div>
-    <div class="card" id="boxMensImp" hidden>
-      <b>Importar mensalidades</b>
-      <p class="muted">Cadastra várias mensalidades de uma vez a partir de um arquivo JSON. Baixe o modelo para ver os campos. Credor + contrato já cadastrado é pulado.</p>
-      <div class="row mt">
-        <button class="btn sec" id="bMensImp">Importar arquivo JSON</button>
-        <button class="btn sec" id="bMensModelo">Baixar modelo</button>
+    <h2 class="ajh">Importar e exportar</h2>
+    <div class="card ajg">
+      <div class="ajl">
+        <div class="ajt"><b>Planilha de processos</b><p class="muted">Todos os processos em um arquivo CSV, que abre no Excel.</p></div>
+        <div class="ajc"><button class="btn sec" id="bExport">Exportar planilha</button></div>
       </div>
-      <input type="file" id="fMensImp" accept="application/json,.json" hidden>
-      <div class="aviso" id="mImpMsg" role="alert" style="white-space:pre-line"></div>
-    </div>
-    <div class="card">
-      <b>Dados</b>
-      <div class="row mt">
-        <button class="btn sec" id="bExport">Exportar planilha (CSV)</button>
-        <button class="btn sec" id="bImport">Importar backup antigo</button>
+      <div class="ajl" id="boxMensImp" hidden>
+        <div class="ajt"><b>Mensalidades em lote</b><p class="muted">Cadastra várias de uma vez por um arquivo JSON. O modelo mostra os campos. Credor + contrato já cadastrado é pulado.</p>
+          <div class="aviso" id="mImpMsg" role="alert" style="white-space:pre-line"></div></div>
+        <div class="ajc"><button class="btn sec" id="bMensImp">Importar JSON</button><button class="btn sec" id="bMensModelo">Baixar modelo</button></div>
+        <input type="file" id="fMensImp" accept="application/json,.json" hidden>
       </div>
-      <div class="row mt" id="boxLocal" hidden>
-        <button class="btn sec" id="bLocal"></button>
+      <div class="ajl" id="boxBackup">
+        <div class="ajt"><b>Backup antigo</b><p class="muted">Processos salvos pela primeira versão do app.</p></div>
+        <div class="ajc"><button class="btn sec" id="bImport">Importar backup</button></div>
+        <input type="file" id="fImport" accept="application/json,.json" hidden>
       </div>
-      <input type="file" id="fImport" accept="application/json,.json" hidden>
+      <div class="ajl" id="boxLocal" hidden>
+        <div class="ajt"><b>Processos só neste aparelho</b><p class="muted">Ainda não foram enviados para a equipe.</p></div>
+        <div class="ajc"><button class="btn sec" id="bLocal"></button></div>
+      </div>
     </div>
-    <div class="card" id="boxInstalar" hidden>
-      <b>Instalar no iPhone</b>
-      <p class="muted">No Safari: Compartilhar → Adicionar à Tela de Início.</p>
-    </div>
-    <div class="row" style="margin:18px 0 4px"><button class="btn per" id="bSair">Sair da conta</button></div>
+    <div class="ajsair"><button class="btn per" id="bSair">Sair da conta</button></div>
   </section>
 </main></div>
 
@@ -878,6 +906,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=33"></script>
+<script src="app.js?v=34"></script>
 </body>
 </html>

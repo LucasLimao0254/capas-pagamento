@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '39';
+const VERSAO = '40';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {

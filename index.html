@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="39">
+<html lang="pt-BR" data-versao="40">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -559,13 +559,35 @@ code{color:var(--acc-claro)}
   .tproc .t1{font-weight:500}
   .tproc .sub{font-size:12.5px;color:var(--mut);margin-top:2px}
   .tproc .sub b{color:var(--dest);font-weight:500}
-  .tproc .cred{min-width:220px;overflow-wrap:anywhere}
+  .tproc .cred{min-width:200px;overflow-wrap:anywhere}
+  /* etapa de nome longo quebra a linha, em vez de alargar a tabela */
+  .tproc .etapa{white-space:normal;align-items:flex-start;line-height:1.3}
+  .tproc .etapa::before{margin-top:5px}
   .tproc .mut{color:var(--mut)}
   .tproc .tag{margin:4px 0 0}
   .tproc .acts{width:1%;white-space:nowrap}
   .acoes-t{display:inline-flex;flex-direction:column;gap:6px;vertical-align:top}
   .acoes-t .btn{min-height:34px;padding:6px 10px;font-size:13px;white-space:normal;width:184px;text-align:center}
   .tproc .del{display:inline-flex;margin:0 0 0 4px;width:36px;height:36px;vertical-align:top;cursor:pointer}
+  /* Telas de 1000 a 1399 px: tabela mais compacta, para nunca passar da borda */
+  @media (max-width:1399px){
+    .tproc td{padding:10px}
+    .tproc th button{padding:10px}
+    .tproc .cred{min-width:170px}
+    .acoes-t .btn{width:158px}
+  }
+  @media (max-width:1199px){
+    .tproc{font-size:13px}
+    .tproc td{padding:9px 6px}
+    .tproc th button{padding:9px 6px;font-size:12px;white-space:normal}
+    .tproc .cred{min-width:120px}
+    .acoes-t .btn{width:126px;padding:6px;font-size:12.5px}
+    .tproc .del{width:30px;margin-left:0}
+  }
+  @media (max-width:1079px){
+    header,main{padding-left:16px;padding-right:16px}
+    .acoes-t .btn{width:108px}
+  }
   /* Editor: painel à direita, com a foto da capa ao lado dos campos */
   .sheet{justify-content:flex-end;align-items:stretch}
   .sheet>div::before{display:none}
@@ -941,6 +963,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=39"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>

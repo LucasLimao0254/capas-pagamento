@@ -83,7 +83,7 @@ o app lê os PDFs no próprio aparelho, sem enviá-los para leitura. PDFs digita
 Com o app aberto, ele confere a pasta ao abrir, ao voltar para a janela e a cada 5 minutos. Nos outros navegadores o botão é **Importar pasta**
 e a pasta é escolhida a cada vez. O nome do arquivo é usado neste padrão: `Empresa - CND estadual - val 25-12-2026.pdf`
 (tipos: CND/CNDA estadual ou municipal, CND federal, CNDT trabalhista, CRF FGTS; outros entram como "outra").
-Arquivos com o mesmo nome da certidão terminados em `- validação` (ou `- histórico do empregador`, no FGTS) são anexados a ela como validação. Consultas do Simples e SICAF são ignorados. De cada empresa e tipo entra só a de validade mais longe.
+Arquivos com o mesmo nome da certidão terminados em `- validação` (ou `- histórico do empregador`, no FGTS) são anexados a ela como validação. Consultas do Simples e SICAF são ignorados. De cada empresa e tipo, a de validade mais longe é a atual; as outras vão para o histórico (**Ver anteriores**, no detalhe da empresa).
 A empresa é achada pelo nome e CNPJ que estão nos documentos; fornecedor novo (com nome e CNPJ no documento e nenhum parecido na lista) é cadastrado sozinho por quem é do Compras ou administrador. PDFs sem texto usam o nome da pasta, se só um credor começa com ele. Na dúvida, o app pergunta.
 A ligação com a pasta, as empresas confirmadas e a lista do que já foi importado ficam guardadas só naquele computador.
 

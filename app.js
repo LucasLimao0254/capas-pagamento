@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '38';
+const VERSAO = '39';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -634,9 +634,13 @@ let idxCert = null;      // credor (norm) → certidões vigentes
 let cFila = [], cSeq = 0; // certidões esperando revisão (lidas dos PDFs ou em edição)
 
 async function carregarCertidoes() {
-  const { data, error } = await sb.from('certidoes').select('*').order('validade');
-  if (error) { console.warn('certidoes', error); return; } // banco ainda sem a tabela
-  certidoes = new Map(data.map(c => [c.id, c])); idxCert = null;
+  const todas = [];
+  for (let de = 0; ; de += 1000) { // o servidor devolve no máximo 1000 por vez
+    const { data, error } = await sb.from('certidoes').select('*').order('id').range(de, de + 999);
+    if (error) { console.warn('certidoes', error); return; } // banco ainda sem a tabela
+    todas.push(...data); if (data.length < 1000) break;
+  }
+  certidoes = new Map(todas.map(c => [c.id, c])); idxCert = null;
 }
 const diasAte = d => Math.round((Date.parse(d) - Date.parse(hojeISO())) / 864e5);
 const AVISO_DIAS = 7; // "vence em breve": faltam até 7 dias
@@ -651,13 +655,15 @@ function vigentes() {
   }
   return [...m.values()];
 }
+// As outras da mesma empresa e tipo, já substituídas: o histórico, da mais nova para a mais antiga
+const anteriores = c => [...certidoes.values()].filter(x => x.id !== c.id && chaveVig(x) === chaveVig(c)).sort((p, q) => q.validade.localeCompare(p.validade) || q.id - p.id);
 function indiceCert() {
   if (idxCert) return idxCert;
   idxCert = new Map();
   for (const c of vigentes()) { const k = norm(c.credor); if (!idxCert.has(k)) idxCert.set(k, []); idxCert.get(k).push(c); }
   return idxCert;
 }
-const ehVigente = c => (indiceCert().get(norm(c.credor)) || []).includes(c);
+const ehVigente = c => (indiceCert().get(norm(c.credor)) || []).some(x => x.id === c.id);
 const certAlerta = () => vigentes().filter(c => stCert(c) !== 'ok').length;
 // Aviso no processo: certidão do credor vencida ou vencendo (até o pagamento)
 function avisosCert(p) {
@@ -814,7 +820,8 @@ async function salvarTodasCertidoes() {
 }
 async function excluirCertidao(id) {
   const c = certidoes.get(id); if (!c) return;
-  if (!await confirmar('Excluir certidão?', `${nomeTipo(c)} de ${c.credor}, válida até ${dataDia(c.validade)}.`, 'Excluir', true)) return;
+  const volta = ehVigente(c) && anteriores(c)[0];
+  if (!await confirmar('Excluir certidão?', `${nomeTipo(c)} de ${c.credor}, válida até ${dataDia(c.validade)}.${volta ? `\nAtenção: a anterior, válida até ${dataDia(volta.validade)}, volta a aparecer como a atual.` : ''}`, 'Excluir', true)) return;
   const { error } = await sb.from('certidoes').delete().eq('id', id);
   if (error) { toast(msgErro(error), 4000); return; }
   certidoes.delete(id); idxCert = null;
@@ -874,7 +881,7 @@ function cnpjOk(c) {
 // Validação (conferência feita no site do emissor): tem o mesmo nome da certidão, com " - validação" no fim; no FGTS é o
 // "histórico do empregador". Devolve o nome da certidão a que pertence, ou null.
 const certDaProva = nome => /^(.+?)\s+-\s+(?:valida[çc][ãa]o|hist[óo]rico do empregador)\.pdf$/i.exec(nome.normalize('NFC'))?.[1] || null;
-// Escolhe o que interessa: tira comprovantes e, de cada empresa e tipo, fica só com a certidão de validade mais longe
+// Separa certidões de comprovantes. De cada empresa e tipo, a de validade mais longe é a atual; as outras são o histórico (antiga)
 function separarArquivos(arqs) {
   const itens = [], semPadrao = [], provas = new Map(); let comprovantes = 0;
   for (const f of arqs) {
@@ -888,10 +895,14 @@ function separarArquivos(arqs) {
     const mun = l.filter(x => x.tipo === 'municipal'), principal = ['', 'mobiliaria', 'do contribuinte', 'issqn', 'iptu'].find(v => mun.some(x => x.variante === v)) ?? mun[0]?.variante;
     mun.filter(x => x.variante !== principal).forEach(x => { x.tipo = 'outra'; x.descricao = x.txt.slice(0, 80); });
   }
-  const atual = new Map();
-  for (const x of itens) { const k = x.k + '|' + x.tipo + '|' + norm(x.descricao), a = atual.get(k); if (!a || x.validade > a.validade) atual.set(k, x); }
-  for (const x of atual.values()) x.prova = provas.get(x.f.name.normalize('NFC').replace(/\.pdf$/i, '').trim().toLowerCase()) || null;
-  return { itens: [...atual.values()], semPadrao, comprovantes, antigas: itens.length - atual.size };
+  const atual = new Map(), cada = new Map();
+  for (const x of itens) {
+    const k = x.k + '|' + x.tipo + '|' + norm(x.descricao), a = atual.get(k); if (!a || x.validade > a.validade) atual.set(k, x);
+    if (!cada.has(k + '|' + x.validade)) cada.set(k + '|' + x.validade, x);
+  }
+  const unicos = [...cada.values()], atuais = new Set(atual.values()); unicos.forEach(x => x.antiga = !atuais.has(x));
+  for (const x of unicos) x.prova = provas.get(x.f.name.normalize('NFC').replace(/\.pdf$/i, '').trim().toLowerCase()) || null;
+  return { itens: unicos, semPadrao, comprovantes, antigas: unicos.length - atual.size };
 }
 // Texto do PDF (guardado no aparelho para não ler o mesmo arquivo de novo). null = arquivo que não abriu agora
 async function lerArqPasta(f, lidos) {
@@ -900,7 +911,6 @@ async function lerArqPasta(f, lidos) {
   let r; try { r = lerCertidao((await textosDoPdf(new Blob([buf]))).join('\n')); } catch (e) { console.warn('pdf', e); r = { tipo: 'outra', validade: null, emissao: null, cnpj: '', nome: '', comTexto: false }; }
   return lidos[k] = r;
 }
-const jaTemCert = (credor, x) => [...certidoes.values()].some(c => chaveVig(c) === chaveVig({ credor, tipo: x.tipo, descricao: x.descricao }) && c.validade >= x.validade);
 // Mesmo nome com alguma palavra só na inicial: "J Exemplo Silva" = "João Exemplo Silva" (pelo menos duas palavras inteiras iguais)
 function credorAbreviado(nome) {
   const pal = s => semAcento(s).toLowerCase().replace(/&/g, ' e ').replace(/\b(ltda|me|epp|eireli)\b/g, ' ').split(/[^a-z0-9]+/).filter(w => w && w !== 'e');
@@ -951,6 +961,11 @@ async function gravarValidacao(id, arquivo) {
   if (velho) sb.storage.from('certidoes').remove([velho]).catch(() => { });
   agendarRender();
 }
+// Todos os arquivos da pasta com este nome de empresa (já importados ou não), lidos: juntos dizem melhor de quem são
+async function grupoDaPasta(sep, k, lidos) {
+  const out = []; for (const x of sep.itens) if (x.k === k) { x.r ||= await lerArqPasta(x.f, lidos); if (x.r) out.push(x); }
+  return out;
+}
 // Validações da pasta que ainda não estão no app: [{ x, credor }]
 async function validacoesDaPasta(sep, feitos, lidos, ligadas) {
   const grupos = new Map(), out = [];
@@ -958,7 +973,7 @@ async function validacoesDaPasta(sep, feitos, lidos, ligadas) {
   for (const [k, l] of grupos) {
     const faltam = l.filter(x => x.prova && !feitos.has(chaveArq(x.prova)) && Date.now() - x.prova.lastModified > 10000);
     if (!faltam.length) continue;
-    const lidas = []; for (const x of l) { const r = x.r || await lerArqPasta(x.f, lidos); if (r) lidas.push({ ...x, r }); }
+    const lidas = await grupoDaPasta(sep, k, lidos);
     const e = lidas.length ? empresaDaPasta(k, lidas, ligadas) : {};
     if (e.credor) faltam.forEach(x => out.push({ x, credor: e.credor }));
   }
@@ -990,27 +1005,29 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
       if (!l[0].k) { // nome fora do padrão: vale só o que o PDF diz
         const x = l[0], r = x.r, credor = (cnpjOk(r.cnpj) && [...certidoes.values()].find(c => c.cnpj === r.cnpj)?.credor) || credorCadastrado(r.nome) || '';
         Object.assign(x, { tipo: r.tipo, descricao: '', validade: r.validade || '', credor, cnpj: cnpjOk(r.cnpj) ? r.cnpj : '' });
-        if (credor && r.validade && r.tipo !== 'outra') (jaTemCert(credor, x) ? prontosJa : salvar).push(x);
+        if (credor && r.validade && r.tipo !== 'outra') (certIgual(credor, x) ? prontosJa : salvar).push(x);
         else { x.credor ||= credorParecido(r.nome) || ''; x.aviso = !r.comTexto ? 'Este PDF não tem texto (parece digitalizado): preencha os campos à mão.' : 'Não reconheci esta certidão com segurança: confira os campos.'; conferir.push(x); }
         continue;
       }
-      const e = empresaDaPasta(k, l, ligadas);
+      const e = empresaDaPasta(k, await grupoDaPasta(sep, k, lidos), ligadas);
       if (e.ignorar) continue;
       if (e.novo) cadastrar.set(norm(e.credor), e.credor);
       if (e.peloNome) peloNome.push(`${l[0].ap} = ${e.credor}`);
       if (!e.credor) { pastaPend.push({ k, ap: l[0].ap, n: l.length, ...e }); continue; }
       for (const x of l) {
         x.credor = e.credor; x.cnpj = x.socio ? '' : e.cnpj;
-        if (jaTemCert(e.credor, x)) prontosJa.push(x);
+        if (certIgual(e.credor, x)) prontosJa.push(x);
         else if (x.r.validade && x.r.validade !== x.validade) { x.aviso = `O nome do arquivo diz ${dataDia(x.validade)} e o PDF diz ${dataDia(x.r.validade)}: confira a validade.`; conferir.push(x); }
         // matriz e filial têm a mesma raiz de CNPJ; em algumas municipais o CNPJ lido é o da prefeitura, mas o nome confere
         else if (!x.socio && x.r.cnpj && e.cnpj && x.r.cnpj.slice(0, 8) !== e.cnpj.slice(0, 8) && norm(x.r.nome) !== norm(e.nome) && norm(x.r.nome) !== norm(e.credor)) { x.aviso = `O CNPJ deste PDF (${fmtCnpj(x.r.cnpj)}) é diferente do das outras certidões da empresa: confira.`; x.cnpj = x.r.cnpj; conferir.push(x); }
         else salvar.push(x);
       }
     }
-    // a mesma empresa pode ter dois nomes na pasta: de cada certidão, salva só a de validade mais longe
-    const maior = new Map(); salvar.forEach(x => { const k = chaveVig(x); if (!maior.has(k) || x.validade > maior.get(k).validade) maior.set(k, x); });
-    prontosJa.push(...salvar.filter(x => maior.get(chaveVig(x)) !== x)); salvar.splice(0, salvar.length, ...maior.values());
+    // a mesma empresa pode ter dois nomes na pasta: a mesma certidão (tipo e validade) entra uma vez só
+    const unica = new Map(); salvar.forEach(x => { const k = chaveVig(x) + '|' + x.validade; if (!unica.has(k)) unica.set(k, x); });
+    prontosJa.push(...salvar.filter(x => unica.get(chaveVig(x) + '|' + x.validade) !== x)); salvar.splice(0, salvar.length, ...unica.values());
+    const maisNova = new Map(); [...vigentes(), ...salvar].forEach(x => { const k = chaveVig(x); if (!(maisNova.get(k) > x.validade)) maisNova.set(k, x.validade); });
+    n.historico = salvar.filter(x => x.validade < maisNova.get(chaveVig(x))).length;
     n.iguais = prontosJa.length; marcarFeitos(prontosJa.map(x => chaveArq(x.f)));
     const provas = await validacoesDaPasta(sep, feitos, lidos, ligadas), vaoEntrar = new Set(salvar.map(x => chaveVig(x) + '|' + x.validade));
     const nProvas = provas.filter(({ x, credor }) => { const c = certIgual(credor, x); return c ? !c.validacao : vaoEntrar.has(chaveVig({ ...x, credor }) + '|' + x.validade); }).length;
@@ -1024,7 +1041,7 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
         cadastrar.size && `${plu(cadastrar.size, 'fornecedor novo será cadastrado', 'fornecedores novos serão cadastrados')}: ${[...cadastrar.values()].join('; ')}.`,
         peloNome.length && `Ligadas pelo nome do arquivo (PDFs sem texto): ${peloNome.join('; ')}.`,
         conferir.length && `${plu(conferir.length, 'fica', 'ficam')} para você conferir.`, pastaPend.length && `${plu(pastaPend.length, 'empresa precisa', 'empresas precisam')} ser confirmada${pastaPend.length === 1 ? '' : 's'}.`,
-        n.antigas && `${plu(n.antigas, 'antiga, já substituída, fica', 'antigas, já substituídas, ficam')} de fora.`].filter(Boolean).join('\n'), 'Importar')) { pastaInfo = 'importação cancelada'; return null; }
+        n.historico && `${plu(n.historico, 'delas é antiga, já substituída, e vai', 'delas são antigas, já substituídas, e vão')} para o histórico.`].filter(Boolean).join('\n'), 'Importar')) { pastaInfo = 'importação cancelada'; return null; }
     }
     for (const [k, nome] of cadastrar) {
       try { const { data: c, error } = await sb.rpc('criar_credor', { p_nome: nome }); if (error) throw error; credores.set(c.id, c); n.novos = (n.novos || 0) + 1; }
@@ -1040,7 +1057,7 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
       for (let it; (it = fila.shift());) {
         if (usuario?.id !== quem) return;
         // outra pessoa pode ter cadastrado a mesma enquanto isto rodava
-        if (jaTemCert(it.credor, it)) { n.iguais++; marcarFeitos([it.chave]); } else if (await salvarCertidao(it, true)) n.salvas++; else { n.falhas++; it.aviso ||= 'Não foi possível salvar sozinho.'; if (!cFila.some(q => q.chave === it.chave)) cFila.push(it); }
+        if (certIgual(it.credor, it)) { n.iguais++; marcarFeitos([it.chave]); } else if (await salvarCertidao(it, true)) n.salvas++; else { n.falhas++; it.aviso ||= 'Não foi possível salvar sozinho.'; if (!cFila.some(q => q.chave === it.chave)) cFila.push(it); }
         avisar(`Importando: ${++feitas} de ${total}…`);
       }
     };
@@ -1061,7 +1078,7 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
     await Promise.all([anexar(), anexar(), anexar()]);
     for (const x of conferir) if (!cFila.some(q => q.chave === chaveArq(x.f))) { cFila.push(item(x)); n.conferir++; }
     pastaInfo = `conferida às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
-    const partes = [n.salvas && plu(n.salvas, 'importada', 'importadas'), n.validadas && plu(n.validadas, 'validação anexada', 'validações anexadas'), n.novos && plu(n.novos, 'fornecedor novo cadastrado', 'fornecedores novos cadastrados'), n.conferir && `${n.conferir} para conferir`, n.falhas && plu(n.falhas, 'não salva', 'não salvas'), pastaPend.length && plu(pastaPend.length, 'empresa a confirmar', 'empresas a confirmar'),
+    const partes = [n.salvas && plu(n.salvas, 'importada', 'importadas') + (n.historico ? ` (${n.historico} no histórico)` : ''), n.validadas && plu(n.validadas, 'validação anexada', 'validações anexadas'), n.novos && plu(n.novos, 'fornecedor novo cadastrado', 'fornecedores novos cadastrados'), n.conferir && `${n.conferir} para conferir`, n.falhas && plu(n.falhas, 'não salva', 'não salvas'), pastaPend.length && plu(pastaPend.length, 'empresa a confirmar', 'empresas a confirmar'),
       n.copiando && `${plu(n.copiando, 'arquivo ainda sendo copiado, verifique', 'arquivos ainda sendo copiados, verifique')} de novo em instantes`, n.abertas && plu(n.abertas, 'arquivo não abriu', 'arquivos não abriram')].filter(Boolean);
     if (partes.length || perguntar) toast('Pasta: ' + (partes.join(', ') || 'nada novo') + '.', 5000);
     return n;
@@ -1137,8 +1154,10 @@ const COLS_CERT = [['federal', 'Federal', 'FED'], ['fgts', 'FGTS', 'FGTS'], ['tr
 const ROT_EMP = { vencida: 'Irregular', vence: 'Vence em breve', falta: 'Incompleta', sem: 'Sem certidão', ok: 'Regular' };
 const FILTRO_EMP = { vencida: 'com certidão vencida', vence: 'com certidão vencendo', falta: 'incompletas', sem: 'sem nenhuma certidão', ok: 'regulares' };
 const CLS_EMP = { vencida: 'atrasada', vence: 'pendente', falta: '', sem: '', ok: 'chegou' };
-let cVisao = ls.get('cVisao', 'empresas'); // 'empresas' (grade) ou 'agenda' (vencimentos)
+let cVisao = ls.get('cVisao', 'empresas'); // 'empresas' (grade), 'agenda' (vencimentos) ou 'data' (o que valia num dia)
 let cFiltro = null, cAberta = null, cLimite = 100;
+let cHist = null;                           // certidão com as anteriores abertas no detalhe (empresa + tipo)
+let cData = ls.get('cData', '') || hojeISO(); // dia da consulta "Em uma data"
 let cSemVal = false, cValId = null;        // só as que falta validar · certidão que vai receber a validação
 const faltaValidar = c => stCert(c) !== 'vencida' && !c.validacao;
 const plu = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
@@ -1200,7 +1219,7 @@ function renderCertidoes() {
     ${tile('sem', 'Sem certidão', 'nenhuma cadastrada')}
     ${tile('ok', cont.ok === 1 ? 'Regular' : 'Regulares', 'tudo em dia')}</div>` : '';
   $('cVisoes').hidden = !emps.length;
-  $('cVisoes').innerHTML = [['empresas', `Por empresa (${emps.length})`], ['agenda', 'Vencimentos']]
+  $('cVisoes').innerHTML = [['empresas', `Por empresa (${emps.length})`], ['agenda', 'Vencimentos'], ['data', 'Em uma data']]
     .map(([k, t]) => `<button data-cvis="${k}" class="${cVisao === k ? 'on' : ''}" aria-pressed="${cVisao === k}">${t}</button>`).join('');
   const nSemVal = vig.filter(faltaValidar).length; if (!nSemVal) cSemVal = false;
   $('cSemVal').hidden = !emps.length || !nSemVal; $('cSemVal').textContent = `Falta validar (${nSemVal})`;
@@ -1208,9 +1227,13 @@ function renderCertidoes() {
   $('cBusca').hidden = !emps.length;
   const q = norm($('cBusca').value);
   if (!emps.length) {
+    $('cDataBox').hidden = true; $('cPainel').hidden = false;
     $('cLista').innerHTML = `<div class="vazio">Nenhuma empresa cadastrada.${pode ? `<br>Use <b>Enviar PDFs</b> ou <b>Cadastrar à mão</b> acima: o app acompanha a validade de cada certidão de cada empresa.` : ''}</div>`;
     return;
   }
+  const naData = cVisao === 'data'; $('cPainel').hidden = naData; $('cSemVal').hidden ||= naData; $('cDataBox').hidden = !naData;
+  if (document.activeElement !== $('cData')) $('cData').value = cData;
+  if (naData) { $('cLista').innerHTML = certNaDataHtml(emps.filter(e => !q || e.k.includes(q) || norm(e.nome).includes(q))); return; }
   if (cVisao === 'agenda') { $('cLista').innerHTML = agendaCertHtml(vig.filter(c => (!q || norm(c.credor).includes(q)) && (!cSemVal || faltaValidar(c)))); return; }
   const lst = emps.filter(e => (!cFiltro || noCartao(e, cFiltro)) && (!cSemVal || e.todas.some(faltaValidar)) && (!q || e.k.includes(q) || norm(e.nome).includes(q)));
   if (cAberta && !lst.some(e => e.k === cAberta)) cAberta = null;
@@ -1262,16 +1285,21 @@ const PIOR_ST = { vencida: 0, vence: 1, ok: 2 };
 const dataCurtaCert = iso => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}`;
 // Detalhe da empresa, aberto na própria grade
 function detEmpHtml(e, pode) {
+  const linkVal = c => c.validacao ? `<button class="lnk cval" data-cval="${c.id}">${ic('selo')}Ver validação</button>` : pode ? `<button class="lnk" data-canx="${c.id}">Anexar validação</button>` : '<span class="muted">· sem validação</span>';
+  const acoes = c => `<span class="ca">${c.arquivo ? `<button class="lnk" data-cver="${c.id}">PDF</button>` : ''}${pode ? `<button class="lnk" data-cedit="${c.id}">Editar</button><button class="lnk per" data-cdel="${c.id}">Excluir</button>` : ''}</span>`;
   const item = (k, c) => {
     if (!c) {
       const opc = !BASICAS.includes(k);
       return `<li class="${opc ? 'opc' : 'falta'}"><span class="cn">${nomeCol(k)}</span><span class="cv">${opc ? '<span class="muted">Não cadastrada (opcional)</span>' : '<span class="mst">Falta</span>'}</span><span class="ca"></span></li>`;
     }
     const st = stCert(c);
+    const ant = anteriores(c), aberto = cHist === chaveVig(c);
     return `<li class="${st}"><span class="cn">${esc(c.tipo === 'outra' ? nomeTipo(c) : nomeCol(k))}</span>
       <span class="cv"><span class="mst ${CLS_ST[st]}">${ROT_ST[st]}</span> até <b>${dataDia(c.validade)}</b> <span class="muted">· ${quandoVence(c)}${c.emissao ? ` · emitida em ${dataDia(c.emissao)}` : ''}</span>
-        ${c.validacao ? `<button class="lnk cval" data-cval="${c.id}">${ic('selo')}Ver validação</button>` : pode ? `<button class="lnk" data-canx="${c.id}">Anexar validação</button>` : '<span class="muted">· sem validação</span>'}</span>
-      <span class="ca">${c.arquivo ? `<button class="lnk" data-cver="${c.id}">PDF</button>` : ''}${pode ? `<button class="lnk" data-cedit="${c.id}">Editar</button><button class="lnk per" data-cdel="${c.id}">Excluir</button>` : ''}</span></li>`;
+        ${linkVal(c)}${ant.length ? `<button class="lnk" data-chist="${esc(chaveVig(c))}" aria-expanded="${aberto}">${aberto ? 'Esconder anteriores' : `Ver anteriores (${ant.length})`}</button>` : ''}</span>
+      ${acoes(c)}</li>` + (aberto ? ant.map(x => `<li class="ant"><span class="cn">Anterior</span>
+      <span class="cv"><span class="mst">${diasAte(x.validade) < 0 ? 'Vencida' : 'Substituída'}</span> ${x.emissao ? `de ${dataDia(x.emissao)} ` : ''}até <b>${dataDia(x.validade)}</b> ${linkVal(x)}</span>
+      ${acoes(x)}</li>`).join('') : '');
   };
   return `<div class="cdet-in">
     <div class="cdet-top"><div><span class="mst ${CLS_EMP[e.st]}">${ROT_EMP[e.st]}</span>${e.cnpj ? `<span class="muted"> CNPJ ${fmtCnpj(e.cnpj)}</span>` : ''}</div>
@@ -1279,6 +1307,32 @@ function detEmpHtml(e, pode) {
     <ul class="clist">${COLS_CERT.map(([k]) => item(k, e.por.get(k))).join('')}${e.outras.map(c => item('outra', c)).join('')}</ul>
     ${pode ? `<div class="acoes"><button class="btn cont peq" data-cnova="${esc(e.nome)}">${ic('mais')}Adicionar certidão desta empresa</button></div>` : ''}
   </div>`;
+}
+// Em uma data: a certidão que valia naquele dia, contando o histórico. Sem a data de emissão no cadastro não dá para
+// garantir que ela já existia no dia (aparece com "?").
+function certNaData(lst, dia) {
+  const valiam = lst.filter(c => c.validade >= dia && (!c.emissao || c.emissao <= dia)).sort((p, q) => !p.emissao - !q.emissao || q.validade.localeCompare(p.validade));
+  if (valiam.length) return { c: valiam[0], st: valiam[0].emissao ? 'ok' : 'talvez' };
+  const antes = lst.filter(c => c.validade < dia).sort((p, q) => q.validade.localeCompare(p.validade))[0], depois = lst.filter(c => c.emissao > dia).sort((p, q) => p.emissao.localeCompare(q.emissao))[0];
+  return antes ? { c: antes, st: 'vencida' } : depois ? { c: depois, st: 'depois' } : { st: 'falta' };
+}
+function certNaDataHtml(emps) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cData)) return '<div class="vazio">Escolha uma data.</div>';
+  const por = new Map(); for (const c of certidoes.values()) { const k = norm(c.credor) + '|' + c.tipo; if (!por.has(k)) por.set(k, []); por.get(k).push(c); }
+  const TXT = { ok: 'valia', talvez: 'talvez valesse: falta a data de emissão no cadastro', vencida: 'já estava vencida', depois: 'só foi emitida depois', falta: 'nenhuma no app' };
+  const linhas = emps.map(e => ({ e, r: new Map(COLS_CERT.map(([k]) => [k, certNaData(por.get(e.k + '|' + k) || [], cData)])) })).sort((x, y) => x.e.nome.localeCompare(y.e.nome, 'pt-BR'));
+  const cel = (e, k, r) => {
+    const opc = !BASICAS.includes(k), info = `${nomeCol(k)}: ${TXT[r.st]}${r.c ? ` (${r.c.emissao ? `emitida em ${dataDia(r.c.emissao)}, ` : ''}válida até ${dataDia(r.c.validade)})` : ''}`;
+    const cls = { ok: 'ok', talvez: 'vence', vencida: opc ? 'falta opc' : 'vencida', depois: 'falta' + (opc ? ' opc' : ''), falta: 'falta' + (opc ? ' opc' : '') }[r.st];
+    const marca = r.st === 'ok' ? ic('ok') : r.st === 'talvez' ? '?' : r.st === 'vencida' && !opc ? '!' : '';
+    return `<td><button class="cc ${cls}${r.c?.validacao && (r.st === 'ok' || r.st === 'talvez') ? ' val' : ''}" ${r.c?.arquivo && marca ? `data-cver="${r.c.id}"` : 'disabled'} title="${info}" aria-label="${esc(e.nome)}, ${info}">${marca ? `<i>${marca}</i><small>${dataCurtaCert(r.c.validade)}</small>` : ''}</button></td>`;
+  };
+  const resumo = r => { const n = st => BASICAS.filter(k => r.get(k).st === st).length, ok = n('ok'), tz = n('talvez'); return ok === BASICAS.length ? '<b class="cbom">As 5 básicas valiam</b>' : `${ok} de ${BASICAS.length} valiam${tz ? ` · ${tz} sem data de emissão` : ''}`; };
+  return linhas.length ? `<div class="card mgrd cgrd"><table class="mtab ctab"><colgroup><col>${COLS_CERT.map(() => '<col class="cc-col">').join('')}</colgroup>
+    <thead><tr><th class="mcol" scope="col">Empresa</th>${COLS_CERT.map(([, nome, ab]) => `<th scope="col" title="${nome}"><span aria-hidden="true">${ab}</span><span class="sr">${nome}</span></th>`).join('')}</tr></thead>
+    <tbody>${linhas.map(({ e, r }) => `<tr class="crow"><th scope="row"><button class="mnome" data-cemp-ag="${esc(e.k)}"><span>${esc(e.nome)}</span><small>${resumo(r)}</small></button></th>${COLS_CERT.map(([k]) => cel(e, k, r.get(k))).join('')}</tr>`).join('')}</tbody></table>
+    <div class="mleg"><span><i class="cc ok">${ic('ok')}</i>Valia em ${dataDia(cData)}</span><span><i class="cc vence">?</i>Falta a data de emissão</span><span><i class="cc vencida">!</i>Já estava vencida</span><span><i class="cc falta"></i>Nenhuma no app para esse dia</span></div></div>`
+    : '<div class="vazio">Nenhuma empresa com esse nome.</div>';
 }
 // Vencimentos: o que já venceu e o que vence nos próximos 60 dias, por faixa de urgência
 function agendaCertHtml(vig) {
@@ -2537,6 +2591,7 @@ async function removerValidacao(id) {
 }
 $('bCertPasta').onclick = escolherPasta;
 $('cPastaArq').onchange = e => { const f = [...e.target.files].filter(x => /\.pdf$/i.test(x.name)); e.target.value = ''; if (f.length) importarDaPasta(f); else toast('Nenhum PDF nesta pasta.'); };
+$('cData').onchange = e => { cData = e.target.value; ls.set('cData', cData); renderCertidoes(); };
 $('cBusca').oninput = () => { cLimite = 100; renderCertidoes(); };
 $('cVisoes').addEventListener('click', e => { const b = e.target.closest('[data-cvis]'); if (b) { cVisao = b.dataset.cvis; ls.set('cVisao', cVisao); renderCertidoes(); } });
 const redesenharRev = it => { const el = document.querySelector(`[data-ck="${it.k}"]`); if (el) el.outerHTML = cartaoRev(it); };
@@ -2551,6 +2606,7 @@ $('tab-certidoes').addEventListener('click', e => {
   if (b.dataset.cnova) { novaCertidaoManual(b.dataset.cnova); return; }
   if (b.dataset.cver) { const c = certidoes.get(Number(b.dataset.cver)); if (c) verPdfCertidao(c.arquivo, c.pagina); return; }
   if (b.id === 'cSemVal') { cSemVal = !cSemVal; cAberta = null; cLimite = 100; renderCertidoes(); return; }
+  if (b.dataset.chist) { cHist = cHist === b.dataset.chist ? null : b.dataset.chist; renderCertidoes(); return; }
   if (b.dataset.cval) { const c = certidoes.get(Number(b.dataset.cval)); if (c?.validacao) verPdfCertidao(c.validacao); return; }
   if (b.dataset.canx) { cValId = Number(b.dataset.canx); $('cValArq').click(); return; }
   if (b.dataset.crmv) { removerValidacao(Number(b.dataset.crmv)); return; }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="38">
+<html lang="pt-BR" data-versao="39">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -327,6 +327,7 @@ nav button{position:relative}
 .seg{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--lin);border-radius:var(--rc);background:var(--card);flex:none}
 .seg button{border:0;border-radius:7px;background:none;color:var(--mut);padding:0 14px;min-height:36px;font:inherit;font-size:13.5px;cursor:pointer;white-space:nowrap}
 
+@media (max-width:480px){.seg{width:100%}.seg button{flex:1 1 auto;padding:0 6px;font-size:13px}}
 .seg button.on{background:var(--acc-tint);color:var(--acc-claro);font-weight:500}
 .cfiltro{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px;font-size:14px}
 /* grade empresa × tipo */
@@ -360,6 +361,12 @@ nav button{position:relative}
 .mleg .cc.val::after{width:8px;height:8px}
 .cval .ic{width:15px;height:15px;margin-right:4px}
 .clist .cv .lnk{padding:2px 4px;font-size:13px}
+.cdatabox{display:flex;align-items:center;gap:8px;margin:0;white-space:nowrap}
+.cdatabox input{width:auto;min-height:42px;flex:none}
+.cbom{color:var(--ok);font-weight:500}
+.cc:disabled{cursor:default}
+.clist li.ant{background:var(--sub);border-top-color:var(--card);padding-left:12px;padding-right:8px;font-size:13px}
+.clist li.ant .cn{color:var(--mut);font-weight:400}
 #cSemVal.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
 .mleg .cc{width:18px;height:18px;margin:0;border-radius:4px;cursor:default;font-size:10px}
 .mleg .cc .ic{width:11px;height:11px}
@@ -750,6 +757,7 @@ code{color:var(--acc-claro)}
     <div id="cPainel"></div>
     <div class="cbarra">
       <div class="seg" id="cVisoes" role="group" aria-label="Como ver as certidões"></div>
+      <label class="cdatabox" id="cDataBox" hidden>Situação em <input type="date" id="cData"></label>
       <button class="btn sec peq" id="cSemVal" aria-pressed="false" hidden></button>
       <input type="search" id="cBusca" aria-label="Buscar empresa" placeholder="Buscar empresa…">
     </div>
@@ -933,6 +941,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=38"></script>
+<script src="app.js?v=39"></script>
 </body>
 </html>

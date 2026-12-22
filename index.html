@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="35">
+<html lang="pt-BR" data-versao="36">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -302,6 +302,13 @@ nav button{position:relative}
 .ctopo p{margin:0;font-size:13.5px;flex:1 1 260px}
 .ctopo .row{gap:8px;flex-wrap:nowrap}
 .ctopo .row .btn{width:auto}
+.cpasta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin:0 0 14px;padding:8px 8px 8px 14px;border:1px solid var(--lin);border-radius:var(--rc);font-size:14px}
+.cpasta b{font-weight:600}
+.cpnome{display:flex;align-items:center;min-width:0;overflow-wrap:anywhere}
+.cpbot{display:flex;align-items:center;gap:4px}
+#cPastaEmp .ajg{margin-bottom:14px}
+.cpemp{flex-wrap:wrap;align-items:center}
+.cpemp .campo-sel{flex:1 1 100%}
 .clendo{margin:-4px 0 12px;font-size:14px;color:var(--acc-claro)}
 .ctiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
 .ctile{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;border:1px solid var(--lin);border-left:4px solid var(--lin);border-radius:10px;background:var(--card);color:var(--txt);padding:10px 12px;min-height:84px;cursor:pointer;font:inherit}
@@ -578,6 +585,9 @@ code{color:var(--acc-claro)}
   .ajl{flex-direction:row;align-items:center;gap:32px}
   .ajc{flex:none;width:340px}
   .ajc>.btn{min-height:44px}
+  .cpemp{width:520px;flex-wrap:nowrap}
+  .cpemp .campo-sel{flex:1 1 auto;min-width:0}
+  .cpemp>.btn{flex:none}
   .ajb input{max-width:none}
   .pessoa{gap:12px;padding:10px 0}
   .pessoa select{width:240px;padding:10px 12px;font-size:16px}
@@ -603,6 +613,7 @@ code{color:var(--acc-claro)}
   <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
   <symbol id="i-moeda" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5C14 8.6 13.1 8 12 8c-1.4 0-2.5.8-2.5 2s1 1.6 2.5 2 2.5.9 2.5 2-1.1 2-2.5 2c-1.1 0-2-.6-2.5-1.5M12 6.5V8M12 16v1.5"/></symbol>
   <symbol id="i-nota" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-pasta" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6"/></symbol>
   <symbol id="i-desfazer" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></symbol>
@@ -716,12 +727,16 @@ code{color:var(--acc-claro)}
     <div class="ctopo">
       <p class="muted">Situação fiscal e trabalhista de cada empresa, pela validade das certidões.</p>
       <div class="row" id="cEntrada">
+        <button class="btn peq" id="bCertPasta" hidden><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span id="bCertPastaTxt">Ligar pasta</span></button>
         <button class="btn sec peq" id="bCertPdf"><svg class="ic" aria-hidden="true"><use href="#i-enviar"/></svg>Enviar PDFs</button>
         <button class="btn sec peq" id="bCertManual"><svg class="ic" aria-hidden="true"><use href="#i-mais"/></svg>Cadastrar à mão</button>
         <input type="file" id="cArq" accept="application/pdf,.pdf" multiple hidden>
+        <input type="file" id="cPastaArq" webkitdirectory multiple hidden>
       </div>
     </div>
+    <div class="cpasta" id="cPasta" hidden></div>
     <div class="clendo" id="cLendo" role="status" hidden></div>
+    <div id="cPastaEmp"></div>
     <div id="cRev"></div>
     <div id="cPainel"></div>
     <div class="cbarra">
@@ -908,6 +923,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=35"></script>
+<script src="app.js?v=36"></script>
 </body>
 </html>

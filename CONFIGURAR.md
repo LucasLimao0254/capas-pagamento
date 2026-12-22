@@ -79,6 +79,13 @@ A aba **Certidões** usa a tabela `certidoes` e o bucket privado `certidoes`, cr
 (rode o arquivo de novo no SQL Editor se o banco for de antes desta aba). Não há chave nem função para configurar:
 o app lê os PDFs no próprio aparelho, sem enviá-los para leitura. PDFs digitalizados (sem texto) são preenchidos à mão.
 
+**Importar de uma pasta do computador.** No Chrome ou no Edge, clique em **Ligar pasta** e escolha a pasta com os PDFs (só leitura).
+Com o app aberto, ele confere a pasta ao abrir, ao voltar para a janela e a cada 5 minutos. Nos outros navegadores o botão é **Importar pasta**
+e a pasta é escolhida a cada vez. O nome do arquivo é usado neste padrão: `Empresa - CND estadual - val 25-12-2026.pdf`
+(tipos: CND/CNDA estadual ou municipal, CND federal, CNDT trabalhista, CRF FGTS; outros entram como "outra").
+Terminados em `- validação` ou `- histórico do empregador`, consultas do Simples e SICAF são ignorados. De cada empresa e tipo entra só a de validade mais longe.
+A ligação com a pasta, as empresas confirmadas e a lista do que já foi importado ficam guardadas só naquele computador.
+
 ## Atualizações do banco
 Quando uma versão nova do app trouxer mudanças em `supabase/schema.sql`, cole o arquivo inteiro de novo no
 **SQL Editor** e clique em **Run** *antes* de publicar o app. Ele só acrescenta o que falta e converte os dados.

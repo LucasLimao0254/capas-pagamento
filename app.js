@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '35';
+const VERSAO = '36';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -782,6 +782,7 @@ async function salvarCertidao(it, silencioso) {
     if (!data?.length) throw new Error('Sem permissão para salvar esta certidão.');
     certidoes.set(data[0].id, data[0]); idxCert = null;
     cFila = cFila.filter(x => x !== it);
+    if (it.chave) marcarFeitos([it.chave]); // veio da pasta: não importa de novo, mesmo se for excluída depois
     if (!silencioso) toast(it.id ? 'Certidão alterada.' : 'Certidão salva.');
     agendarRender(); return true;
   } catch (e) {
@@ -811,6 +812,220 @@ async function verPdfCertidao(path, pagina, blob) {
   const { data } = await sb.storage.from('certidoes').createSignedUrl(path, 600);
   if (!data) { if (w) w.close(); toast('Não foi possível abrir o PDF.'); return; }
   if (w) w.location.href = data.signedUrl + pg; else location.href = data.signedUrl + pg;
+}
+
+/* ---- Pasta do computador: importa sozinho as certidões novas ---- */
+// Chrome e Edge guardam o acesso à pasta (só leitura) e o app confere enquanto está aberto; nos outros navegadores do
+// computador a pasta é escolhida a cada vez. O nome do arquivo diz empresa, tipo e validade
+// ("Empresa - CND estadual - val 25-12-2026.pdf") e o texto do PDF confirma. Só é salvo sozinho o que não deixa dúvida.
+const temPasta = () => 'showDirectoryPicker' in window;
+const temPastaManual = () => pc && !temPasta() && 'webkitdirectory' in document.createElement('input') && !matchMedia('(pointer: coarse)').matches;
+let pasta = null;              // acesso à pasta escolhida (Chrome e Edge)
+let pastaArqs = [];            // últimos arquivos lidos (para importar depois de confirmar as empresas)
+let pastaLendo = false, pastaInfo = '', pastaPend = []; // pastaPend: empresas que falta confirmar
+const kvPasta = (modo, f) => new Promise((ok, no) => {
+  const r = indexedDB.open('certidoes-pasta', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onerror = () => no(r.error);
+  r.onsuccess = () => {
+    const tx = r.result.transaction('kv', modo), q = f(tx.objectStore('kv'));
+    tx.oncomplete = () => { r.result.close(); ok(q.result); }; tx.onerror = tx.onabort = () => { r.result.close(); no(tx.error); };
+  };
+});
+const chaveArq = f => f.name.normalize('NFC') + '|' + f.size;
+const feitosPasta = () => new Set(ls.get('certPastaFeitos', []));
+function marcarFeitos(chaves) { const s = feitosPasta(); chaves.forEach(k => s.add(k)); ls.set('certPastaFeitos', [...s]); }
+
+// Nome do arquivo → { ap (empresa), tipo, descricao, validade, variante, socio } · { ignorar } · null (fora do padrão)
+function lerNomeCert(nome) {
+  const base = nome.normalize('NFC').replace(/\.pdf$/i, '').trim(), p = base.split(/\s+-\s+/), u = semAcento(base).toLowerCase();
+  if (/simples nacional|sicaf/.test(u) || /^(validacao|historico do empregador|comprovante)/.test(semAcento(p[p.length - 1]).toLowerCase())) return { ignorar: true };
+  const i = p.findIndex(x => /^val(idade)?\.?\s*\d{2}[-./]\d{2}[-./]\d{4}/i.test(x));
+  if (i < 2) return null;
+  const [, d, m, a] = /(\d{2})[-./](\d{2})[-./](\d{4})/.exec(p[i]), validade = isoDe(d, m, a);
+  if (!validade) return null;
+  const txt = p.slice(1, i).join(' - '), t = semAcento(txt).toLowerCase(), da = /^cnda\b|divida ativa/.test(t), socio = /\bsocio/.test(t);
+  const tipo = socio || /falencia|acoes trabalhistas|nao tributaria/.test(t) ? 'outra' : /federal/.test(t) ? 'federal' : /cndt|trabalhista/.test(t) ? 'trabalhista'
+    : /fgts|\bcrf\b/.test(t) ? 'fgts' : /estadual/.test(t) ? (da ? 'estadual_da' : 'estadual') : /municipal/.test(t) ? (da ? 'municipal_da' : 'municipal') : 'outra';
+  return { ap: p[0].trim(), tipo, descricao: tipo === 'outra' ? txt.slice(0, 80) : '', validade, txt, socio, variante: tipo === 'municipal' ? t.replace(/^.*municipal\s*/, '') : '' };
+}
+function cnpjOk(c) {
+  if (!/^\d{14}$/.test(c) || /^(\d)\1+$/.test(c)) return false;
+  const dv = n => { let s = 0, p = n - 7; for (let i = 0; i < n; i++) { s += c[i] * p--; if (p < 2) p = 9; } return s % 11 < 2 ? 0 : 11 - s % 11; };
+  return dv(12) === +c[12] && dv(13) === +c[13];
+}
+// Escolhe o que interessa: tira comprovantes e, de cada empresa e tipo, fica só com a certidão de validade mais longe
+function separarArquivos(arqs) {
+  const itens = [], semPadrao = []; let comprovantes = 0;
+  for (const f of arqs) {
+    const n = lerNomeCert(f.name);
+    if (n?.ignorar) comprovantes++; else if (n) itens.push({ f, ...n, k: norm(n.ap) || n.ap }); else semPadrao.push({ f });
+  }
+  // Municipal de nome composto (ISSQN, mobiliária…): vale como a municipal se for a única; senão entra como "outra"
+  const porEmp = new Map(); itens.forEach(x => { if (!porEmp.has(x.k)) porEmp.set(x.k, []); porEmp.get(x.k).push(x); });
+  for (const l of porEmp.values()) {
+    const mun = l.filter(x => x.tipo === 'municipal'), principal = ['', 'mobiliaria', 'do contribuinte', 'issqn', 'iptu'].find(v => mun.some(x => x.variante === v)) ?? mun[0]?.variante;
+    mun.filter(x => x.variante !== principal).forEach(x => { x.tipo = 'outra'; x.descricao = x.txt.slice(0, 80); });
+  }
+  const atual = new Map();
+  for (const x of itens) { const k = x.k + '|' + x.tipo + '|' + norm(x.descricao), a = atual.get(k); if (!a || x.validade > a.validade) atual.set(k, x); }
+  return { itens: [...atual.values()], semPadrao, comprovantes, antigas: itens.length - atual.size };
+}
+// Texto do PDF (guardado no aparelho para não ler o mesmo arquivo de novo). null = arquivo que não abriu agora
+async function lerArqPasta(f, lidos) {
+  const k = chaveArq(f); if (lidos[k]) return lidos[k];
+  let buf; try { buf = await f.arrayBuffer(); } catch (e) { console.warn('pasta', e); return null; }
+  let r; try { r = lerCertidao((await textosDoPdf(new Blob([buf]))).join('\n')); } catch (e) { console.warn('pdf', e); r = { tipo: 'outra', validade: null, emissao: null, cnpj: '', nome: '', comTexto: false }; }
+  return lidos[k] = r;
+}
+const jaTemCert = (credor, x) => [...certidoes.values()].some(c => chaveVig(c) === chaveVig({ credor, tipo: x.tipo, descricao: x.descricao }) && c.validade >= x.validade);
+// De quem são os arquivos com este nome de empresa: a ligação já confirmada, o CNPJ já visto em outra certidão, ou o nome do PDF igual ao cadastrado
+function empresaDaPasta(k, l, ligadas) {
+  const conta = campo => { const m = new Map(); l.forEach(x => { const v = !x.socio && x.r[campo]; if (v) m.set(v, (m.get(v) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; };
+  l.forEach(x => { if (!cnpjOk(x.r.cnpj)) x.r = { ...x.r, cnpj: '' }; });
+  const cnpj = conta('cnpj'), nome = conta('nome'), lig = ligadas[k];
+  if (lig) return lig.ignorar ? { ignorar: true } : { cnpj, nome, credor: credores.get(lig.id)?.nome || credorCadastrado(lig.nome) || lig.nome };
+  const visto = cnpj && [...certidoes.values()].find(c => c.cnpj === cnpj), come = s => s.replace(/&/g, ' e ');
+  const credor = visto?.credor || credorCadastrado(nome) || credorCadastrado(come(nome)) || credorCadastrado(l[0].ap);
+  if (credor) return { cnpj, nome, credor };
+  // sugestão: o único credor cadastrado que começa com o nome usado na pasta, ou um de nome parecido
+  const ini = norm(l[0].ap), comecam = ini.length > 3 ? [...credores.values()].filter(c => norm(c.nome).startsWith(ini)) : [];
+  return { cnpj, nome, sug: (comecam.length === 1 && comecam[0].nome) || credorParecido(nome) || credorParecido(l[0].ap) || nome || l[0].ap };
+}
+async function importarDaPasta(arqs, { perguntar = true } = {}) {
+  if (pastaLendo || !podeCertidoes()) return null;
+  pastaLendo = true; pastaArqs = arqs;
+  const quem = usuario?.id, avisar = t => { $('cLendo').hidden = !t; $('cLendo').textContent = t || ''; };
+  const n = { salvas: 0, conferir: 0, iguais: 0, falhas: 0, abertas: 0 };
+  try {
+    const feitos = feitosPasta(), sep = separarArquivos(arqs), lidos = ls.get('certPastaLidos', {}), ligadas = ls.get('certPastaEmpresas', {});
+    n.comprovantes = sep.comprovantes; n.antigas = sep.antigas;
+    const todos = [...sep.itens, ...sep.semPadrao], novos = todos.filter(x => !feitos.has(chaveArq(x.f)));
+    // arquivo ainda sendo copiado para a pasta: fica para a próxima conferência
+    const prontos = novos.filter(x => Date.now() - x.f.lastModified > 10000);
+    let i = 0;
+    for (const x of prontos) {
+      avisar(`Lendo a pasta: ${++i} de ${prontos.length}…`);
+      x.r = await lerArqPasta(x.f, lidos); if (!x.r) n.abertas++;
+      if (usuario?.id !== quem) return null;
+    }
+    const usados = new Set(todos.map(x => chaveArq(x.f)));
+    ls.set('certPastaLidos', Object.fromEntries(Object.entries(lidos).filter(([k]) => usados.has(k))));
+    const grupos = new Map();
+    for (const x of prontos.filter(x => x.r)) { const k = x.k || '#' + chaveArq(x.f); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(x); }
+    const salvar = [], conferir = [], prontosJa = []; pastaPend = [];
+    for (const [k, l] of grupos) {
+      if (!l[0].k) { // nome fora do padrão: vale só o que o PDF diz
+        const x = l[0], r = x.r, credor = (cnpjOk(r.cnpj) && [...certidoes.values()].find(c => c.cnpj === r.cnpj)?.credor) || credorCadastrado(r.nome) || '';
+        Object.assign(x, { tipo: r.tipo, descricao: '', validade: r.validade || '', credor, cnpj: cnpjOk(r.cnpj) ? r.cnpj : '' });
+        if (credor && r.validade && r.tipo !== 'outra') (jaTemCert(credor, x) ? prontosJa : salvar).push(x);
+        else { x.credor ||= credorParecido(r.nome) || ''; x.aviso = !r.comTexto ? 'Este PDF não tem texto (parece digitalizado): preencha os campos à mão.' : 'Não reconheci esta certidão com segurança: confira os campos.'; conferir.push(x); }
+        continue;
+      }
+      const e = empresaDaPasta(k, l, ligadas);
+      if (e.ignorar) continue;
+      if (!e.credor) { pastaPend.push({ k, ap: l[0].ap, n: l.length, ...e }); continue; }
+      for (const x of l) {
+        x.credor = e.credor; x.cnpj = x.socio ? '' : e.cnpj;
+        if (jaTemCert(e.credor, x)) prontosJa.push(x);
+        else if (x.r.validade && x.r.validade !== x.validade) { x.aviso = `O nome do arquivo diz ${dataDia(x.validade)} e o PDF diz ${dataDia(x.r.validade)}: confira a validade.`; conferir.push(x); }
+        // matriz e filial têm a mesma raiz de CNPJ; em algumas municipais o CNPJ lido é o da prefeitura, mas o nome confere
+        else if (!x.socio && x.r.cnpj && e.cnpj && x.r.cnpj.slice(0, 8) !== e.cnpj.slice(0, 8) && norm(x.r.nome) !== norm(e.nome) && norm(x.r.nome) !== norm(e.credor)) { x.aviso = `O CNPJ deste PDF (${fmtCnpj(x.r.cnpj)}) é diferente do das outras certidões da empresa: confira.`; x.cnpj = x.r.cnpj; conferir.push(x); }
+        else salvar.push(x);
+      }
+    }
+    // a mesma empresa pode ter dois nomes na pasta: de cada certidão, salva só a de validade mais longe
+    const maior = new Map(); salvar.forEach(x => { const k = chaveVig(x); if (!maior.has(k) || x.validade > maior.get(k).validade) maior.set(k, x); });
+    prontosJa.push(...salvar.filter(x => maior.get(chaveVig(x)) !== x)); salvar.splice(0, salvar.length, ...maior.values());
+    n.iguais = prontosJa.length; marcarFeitos(prontosJa.map(x => chaveArq(x.f)));
+    avisar('');
+    const item = x => ({ k: ++cSeq, id: null, arq: { blob: x.f, nome: x.f.name, path: null }, pagina: null, credor: x.credor, lido: x.r.nome || '', cnpj: x.cnpj, tipo: x.tipo, descricao: x.descricao,
+      validade: x.validade, emissao: x.r.emissao && x.r.emissao <= x.validade ? x.r.emissao : '', aviso: x.aviso || '', chave: chaveArq(x.f) });
+    if (salvar.length && perguntar) {
+      const emps = new Set(salvar.map(x => norm(x.credor))).size;
+      if (!await confirmar('Importar certidões da pasta?', [`${plu(salvar.length, 'certidão', 'certidões')} de ${plu(emps, 'empresa', 'empresas')} ${salvar.length === 1 ? 'será salva' : 'serão salvas'}.`,
+        conferir.length && `${plu(conferir.length, 'fica', 'ficam')} para você conferir.`, pastaPend.length && `${plu(pastaPend.length, 'empresa precisa', 'empresas precisam')} ser confirmada${pastaPend.length === 1 ? '' : 's'}.`,
+        n.antigas && `${plu(n.antigas, 'antiga, já substituída, fica', 'antigas, já substituídas, ficam')} de fora.`].filter(Boolean).join('\n'), 'Importar')) { pastaInfo = 'importação cancelada'; return null; }
+    }
+    n.copiando = novos.length - prontos.length;
+    if (!n.copiando) ls.set('certPastaAtiva', true); // daqui em diante confere sozinho
+    const fila = salvar.map(item), total = fila.length; let feitas = 0;
+    const trabalhar = async () => {
+      for (let it; (it = fila.shift());) {
+        if (usuario?.id !== quem) return;
+        // outra pessoa pode ter cadastrado a mesma enquanto isto rodava
+        if (jaTemCert(it.credor, it)) { n.iguais++; marcarFeitos([it.chave]); } else if (await salvarCertidao(it, true)) n.salvas++; else { n.falhas++; it.aviso ||= 'Não foi possível salvar sozinho.'; if (!cFila.some(q => q.chave === it.chave)) cFila.push(it); }
+        avisar(`Importando: ${++feitas} de ${total}…`);
+      }
+    };
+    await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
+    for (const x of conferir) if (!cFila.some(q => q.chave === chaveArq(x.f))) { cFila.push(item(x)); n.conferir++; }
+    pastaInfo = `conferida às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+    const partes = [n.salvas && plu(n.salvas, 'importada', 'importadas'), n.conferir && `${n.conferir} para conferir`, n.falhas && plu(n.falhas, 'não salva', 'não salvas'), pastaPend.length && plu(pastaPend.length, 'empresa a confirmar', 'empresas a confirmar'),
+      n.copiando && `${plu(n.copiando, 'arquivo ainda sendo copiado, verifique', 'arquivos ainda sendo copiados, verifique')} de novo em instantes`, n.abertas && plu(n.abertas, 'arquivo não abriu', 'arquivos não abriram')].filter(Boolean);
+    if (partes.length || perguntar) toast('Pasta: ' + (partes.join(', ') || 'nada novo') + '.', 5000);
+    return n;
+  } catch (e) { console.warn('pasta', e); pastaInfo = 'não foi possível ler'; toast('Pasta: ' + msgErro(e), 4000); return null; }
+  finally { pastaLendo = false; avisar(''); renderCertidoes(); }
+}
+async function arquivosDaPasta(dir) {
+  const out = [];
+  for await (const h of dir.values()) {
+    if (/^[.~]/.test(h.name)) continue;
+    if (h.kind === 'directory') out.push(...await arquivosDaPasta(h));
+    else if (/\.pdf$/i.test(h.name)) { try { out.push(await h.getFile()); } catch (e) { console.warn('pasta', h.name, e); } }
+  }
+  return out;
+}
+// manual = clique no botão: pode pedir a permissão. Sozinho, só confere se o navegador já deixa e se a primeira importação foi confirmada
+async function verificarPasta(manual) {
+  if (!pasta || pastaLendo || !usuario || !podeCertidoes()) return;
+  if (!manual && !ls.get('certPastaAtiva', false)) return;
+  try {
+    let p = await pasta.queryPermission({ mode: 'read' });
+    if (p !== 'granted' && manual) p = await pasta.requestPermission({ mode: 'read' });
+    if (p !== 'granted') { pastaInfo = 'clique em Verificar agora para liberar o acesso'; renderCertidoes(); return; }
+    await importarDaPasta(await arquivosDaPasta(pasta), { perguntar: manual });
+  } catch (e) {
+    pastaInfo = e.name === 'NotFoundError' ? 'pasta não encontrada: escolha de novo' : 'não foi possível ler'; renderCertidoes();
+    if (manual) toast('Pasta: ' + pastaInfo + '.', 4000);
+  }
+}
+async function escolherPasta() {
+  if (!temPasta()) { $('cPastaArq').click(); return; }
+  let h; try { h = await window.showDirectoryPicker({ id: 'certidoes', mode: 'read' }); } catch (e) { if (e.name !== 'AbortError') toast(msgErro(e), 4000); return; }
+  if (!pasta || !await pasta.isSameEntry(h).catch(() => false)) { ls.set('certPastaFeitos', []); ls.set('certPastaAtiva', false); }
+  pasta = h; await kvPasta('readwrite', s => s.put(h, 'pasta')).catch(e => console.warn('pasta', e));
+  renderCertidoes(); await verificarPasta(true);
+}
+async function desligarPasta() {
+  if (!await confirmar('Desligar a pasta?', 'O app deixa de importar sozinho neste computador. As certidões já importadas continuam no app, e a pasta não muda.', 'Desligar')) return;
+  pasta = null; pastaPend = []; pastaInfo = ''; ls.set('certPastaAtiva', false);
+  await kvPasta('readwrite', s => s.delete('pasta')).catch(() => { }); renderCertidoes();
+}
+async function iniciarPasta() {
+  if (!temPasta() || !podeCertidoes()) return;
+  pasta = await kvPasta('readonly', s => s.get('pasta')).catch(() => null) || null;
+  renderCertidoes(); verificarPasta(false);
+}
+function ligarEmpresaPasta(p, dados) {
+  const l = ls.get('certPastaEmpresas', {}); l[p.k] = dados; ls.set('certPastaEmpresas', l);
+  pastaPend = pastaPend.filter(x => x !== p); renderPasta();
+  if (!pastaPend.length) importarDaPasta(pastaArqs, { perguntar: false });
+}
+const confirmarEmpresaPasta = p => { const c = [...credores.values()].find(c => norm(c.nome) === norm(p.sug)); ligarEmpresaPasta(p, { id: c?.id ?? null, nome: c?.nome || p.sug }); };
+function renderPasta() {
+  const pode = podeCertidoes();
+  $('bCertPasta').hidden = !pode || !!pasta || !(pc && temPasta() || temPastaManual());
+  $('bCertPastaTxt').textContent = temPasta() ? 'Ligar pasta' : 'Importar pasta';
+  $('cPasta').hidden = !pode || !pasta;
+  if (pasta) $('cPasta').innerHTML = `<span class="cpnome">${ic('pasta')}<span>Pasta <b>${esc(pasta.name)}</b>${pastaInfo ? ` <span class="muted">· ${esc(pastaInfo)}</span>` : ''}</span></span>
+    <span class="cpbot"><button class="btn sec peq" data-cpver ${pastaLendo ? 'disabled' : ''}>Verificar agora</button><button class="lnk" data-cptroca>Trocar</button><button class="lnk per" data-cpdesl>Desligar</button></span>`;
+  $('cPastaEmp').innerHTML = !pode || !pastaPend.length ? '' : `<div class="card ajg"><div class="ajl"><div class="ajt"><b>Confirme ${pastaPend.length === 1 ? 'a empresa' : `as ${pastaPend.length} empresas`} da pasta</b><p class="muted">Só na primeira vez. Escolha o credor de cada uma; as que não interessam podem ser ignoradas.</p></div>
+      ${pastaPend.length > 1 ? '<div class="ajc"><button class="btn" data-cptodas>Confirmar todas</button></div>' : ''}</div>` + pastaPend.map((p, i) => `<div class="ajl" data-cpi="${i}">
+      <div class="ajt"><b>${esc(p.ap)}</b><p class="muted">${[p.nome && esc(p.nome), p.cnpj && 'CNPJ ' + fmtCnpj(p.cnpj), plu(p.n, 'certidão', 'certidões')].filter(Boolean).join(' · ')}</p></div>
+      <div class="ajc cpemp"><button type="button" class="campo-sel" data-cpesc aria-haspopup="dialog"><span>${esc(p.sug)}${credorCadastrado(p.sug) ? '' : ' <small class="muted">(nova)</small>'}</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button class="btn cont" data-cpok>Confirmar</button><button class="btn sec" data-cpign>Ignorar</button></div></div>`).join('') + '</div>';
 }
 
 /* ---- Tela: monitoramento das certidões por empresa ---- */
@@ -869,7 +1084,7 @@ function renderCertidoes() {
   $('navCert').textContent = nAlerta || ''; $('navCert').hidden = !nAlerta;
   if (abaAtual !== 'certidoes') return;
   $('cEntrada').hidden = !pode;
-  renderRevisao();
+  renderPasta(); renderRevisao();
   const emps = empresasCert(), cont = {};
   for (const st of Object.keys(ROT_EMP)) cont[st] = emps.filter(e => noCartao(e, st)).length;
   const nCV = vig.filter(c => stCert(c) === 'vencida').length, nCE = vig.filter(c => stCert(c) === 'vence').length;
@@ -1996,6 +2211,7 @@ async function entrouNoApp(user) {
   assinarTempoReal();
   verificarLocalAntigo();
   sincronizarPush();
+  iniciarPasta();
 }
 function pedirNome() {
   $('nErro').textContent = ''; $('nNome').value = '';
@@ -2014,9 +2230,9 @@ function saiuDoApp() {
   fecharMover(); editId = null; editNovo = false; editEtapa = null; $('sheet').classList.remove('on');
   usuario = null; processos = new Map(); perfis = new Map(); mensais = new Map(); mensaisMeses = new Map(); mFormId = undefined;
   // nada da conta anterior fica para quem entrar depois neste aparelho
-  certidoes = new Map(); credores = new Map(); idxCert = null; idxDup = null; cFila = []; mSel = null; mVinc = false;
+  certidoes = new Map(); credores = new Map(); idxCert = null; idxDup = null; cFila = []; pasta = null; pastaArqs = []; pastaPend = []; pastaInfo = ''; mSel = null; mVinc = false;
   selecao.clear(); salvarSelecao(); fecharPedido(null); fecharSeletorCredor();
-  $('cRev').innerHTML = ''; $('crLista').innerHTML = ''; $('cLista').innerHTML = '';
+  $('cRev').innerHTML = $('cPastaEmp').innerHTML = $('cPasta').innerHTML = ''; $('crLista').innerHTML = ''; $('cLista').innerHTML = '';
   if (canal) { sb.removeChannel(canal); canal = null; }
   $('hInfo').textContent = ''; $('hTitulo').textContent = 'Protocolo de Pagamento';
   mostrar('login');
@@ -2203,6 +2419,8 @@ $('mDet').addEventListener('click', async e => {
 $('bCertPdf').onclick = () => $('cArq').click();
 $('cArq').onchange = e => { const f = [...e.target.files]; e.target.value = ''; lerPdfsCertidoes(f); };
 $('bCertManual').onclick = () => novaCertidaoManual();
+$('bCertPasta').onclick = escolherPasta;
+$('cPastaArq').onchange = e => { const f = [...e.target.files].filter(x => /\.pdf$/i.test(x.name)); e.target.value = ''; if (f.length) importarDaPasta(f); else toast('Nenhum PDF nesta pasta.'); };
 $('cBusca').oninput = () => { cLimite = 100; renderCertidoes(); };
 $('cVisoes').addEventListener('click', e => { const b = e.target.closest('[data-cvis]'); if (b) { cVisao = b.dataset.cvis; ls.set('cVisao', cVisao); renderCertidoes(); } });
 const redesenharRev = it => { const el = document.querySelector(`[data-ck="${it.k}"]`); if (el) el.outerHTML = cartaoRev(it); };
@@ -2219,10 +2437,21 @@ $('tab-certidoes').addEventListener('click', e => {
   if (b.dataset.cedit) { editarCertidao(Number(b.dataset.cedit)); return; }
   if (b.dataset.cdel) { excluirCertidao(Number(b.dataset.cdel)); return; }
   if (b.id === 'cSalvarTodas') { salvarTodasCertidoes(); return; }
-  if (b.id === 'cDescartarTodas') { confirmar('Descartar as certidões não salvas?', '', 'Descartar', true).then(s => { if (s) { cFila = []; renderCertidoes(); } }); return; }
+  if (b.id === 'cDescartarTodas') { confirmar('Descartar as certidões não salvas?', '', 'Descartar', true).then(s => { if (s) { marcarFeitos(cFila.filter(x => x.chave).map(x => x.chave)); cFila = []; renderCertidoes(); } }); return; }
+  if (b.hasAttribute('data-cpver')) { verificarPasta(true); return; }
+  if (b.hasAttribute('data-cptroca')) { escolherPasta(); return; }
+  if (b.hasAttribute('data-cpdesl')) { desligarPasta(); return; }
+  if (b.hasAttribute('data-cptodas')) { [...pastaPend].forEach(confirmarEmpresaPasta); return; }
+  const pe = pastaPend[b.closest('[data-cpi]')?.dataset.cpi];
+  if (pe) {
+    if (b.hasAttribute('data-cpok')) confirmarEmpresaPasta(pe);
+    else if (b.hasAttribute('data-cpign')) ligarEmpresaPasta(pe, { ignorar: true });
+    else if (b.hasAttribute('data-cpesc')) abrirSeletorCredor(pe.sug, nome => { pe.sug = nome; renderPasta(); });
+    return;
+  }
   const it = itemFila(b); if (!it) return;
   if (b.hasAttribute('data-csalvar')) { b.disabled = true; salvarCertidao(it).finally(() => { b.disabled = false; renderCertidoes(); }); }
-  else if (b.hasAttribute('data-cdescartar')) { cFila = cFila.filter(x => x !== it); renderCertidoes(); }
+  else if (b.hasAttribute('data-cdescartar')) { if (it.chave) marcarFeitos([it.chave]); cFila = cFila.filter(x => x !== it); renderCertidoes(); }
   else if (b.hasAttribute('data-cverfila')) verPdfCertidao(it.arq?.path || it.arquivo, it.pagina, it.arq && !it.arq.path ? it.arq.blob : null);
   else if (b.hasAttribute('data-ccred')) abrirSeletorCredor(it.credor, nome => { it.credor = nome; redesenharRev(it); });
   else if (b.hasAttribute('data-cusar')) { it.credor = credorCadastrado(it.lido) || it.lido; redesenharRev(it); }
@@ -2457,10 +2686,13 @@ window.addEventListener('drop', e => {
 let saiuEm = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { saiuEm = Date.now(); return; }
+  verificarPasta(false);
   if (usuario && saiuEm && Date.now() - saiuEm > 120000) recarregarTudo();
 });
 // dias parados e leituras travadas mudam com o tempo: redesenha a cada minuto
 setInterval(() => { if (usuario && !document.hidden) agendarRender(); }, 60000);
+// pasta das certidões: confere a cada 5 minutos com o app aberto (mesmo atrás de outra janela)
+setInterval(() => verificarPasta(false), 5 * 60000);
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });

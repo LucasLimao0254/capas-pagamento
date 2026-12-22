@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '34';
+const VERSAO = '35';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -817,8 +817,8 @@ async function verPdfCertidao(path, pagina, blob) {
 // Toda empresa deve ter as 5 certidões básicas. As de dívida ativa (estadual e municipal) são opcionais:
 // nem todo órgão emite separado. A situação da empresa é a pior das certidões dela.
 const BASICAS = ['federal', 'fgts', 'trabalhista', 'estadual', 'municipal'];
-const COLS_CERT = [['federal', 'Federal', 'FED'], ['fgts', 'FGTS', 'FGTS'], ['trabalhista', 'Trabalhista', 'TRAB'], ['estadual', 'Estadual', 'EST'],
-  ['estadual_da', 'Estadual (dívida ativa)', 'EST<small>DA</small>'], ['municipal', 'Municipal', 'MUN'], ['municipal_da', 'Municipal (dívida ativa)', 'MUN<small>DA</small>']];
+const COLS_CERT = [['federal', 'Federal', 'FED'], ['fgts', 'FGTS', 'FGTS'], ['trabalhista', 'Trabalhista', 'TRAB'], ['estadual', 'Estadual', 'CND<small>e</small>'],
+  ['estadual_da', 'Estadual (dívida ativa)', 'CND<small>Ae</small>'], ['municipal', 'Municipal', 'CND<small>m</small>'], ['municipal_da', 'Municipal (dívida ativa)', 'CND<small>Am</small>']];
 const ROT_EMP = { vencida: 'Irregular', vence: 'Vence em breve', falta: 'Incompleta', sem: 'Sem certidão', ok: 'Regular' };
 const FILTRO_EMP = { vencida: 'com certidão vencida', vence: 'com certidão vencendo', falta: 'incompletas', sem: 'sem nenhuma certidão', ok: 'regulares' };
 const CLS_EMP = { vencida: 'atrasada', vence: 'pendente', falta: '', sem: '', ok: 'chegou' };

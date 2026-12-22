@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="34">
+<html lang="pt-BR" data-versao="35">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -327,7 +327,8 @@ nav button{position:relative}
 .ctab thead th{font-size:9.5px;letter-spacing:0}
 .ctab tbody th{padding-left:9px !important}
 .ctab .mnome span{font-size:13.5px}
-.ctab thead th small{display:block;font-size:9px;line-height:1}
+/* CNDe, CNDAe, CNDm e CNDAm: numa palavra só no computador, em duas linhas no celular (não cabem na coluna) */
+.ctab thead th small{display:block;font-size:inherit;font-weight:inherit;line-height:1.1}
 .ctab thead th{overflow:hidden}
 .ctab tbody tr.crow{border-top:1px solid var(--sub)}
 .ctab tbody.aberta{background:var(--sub)}
@@ -465,6 +466,7 @@ code{color:var(--acc-claro)}
   .ctile:hover{border-color:var(--acc)}
   .ctab col.cc-col{width:78px}
   .ctab thead th{font-size:11px;letter-spacing:.02em}
+  .ctab thead th small{display:inline}
   .ctab .mnome span{font-size:14.5px}
   .ctab tbody th{padding-left:12px !important}
   .cc{width:64px;height:38px;gap:2px}
@@ -906,6 +908,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=34"></script>
+<script src="app.js?v=35"></script>
 </body>
 </html>

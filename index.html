@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="37">
+<html lang="pt-BR" data-versao="38">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das 3 bibliotecas abaixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -354,6 +354,13 @@ nav button{position:relative}
 .cc.vencida{background:var(--err-bg);color:#F4B4B4}
 .cc.falta{border:1.5px dashed #C25C63}
 .cc.falta.opc{border-color:var(--lin)}
+/* validada no site do emissor: bolinha lilás no canto */
+.cc.val{position:relative}
+.cc.val::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--acc-txt);border:2px solid var(--card)}
+.mleg .cc.val::after{width:8px;height:8px}
+.cval .ic{width:15px;height:15px;margin-right:4px}
+.clist .cv .lnk{padding:2px 4px;font-size:13px}
+#cSemVal.on{background:var(--acc-tint);color:var(--acc-claro);border-color:var(--acc)}
 .mleg .cc{width:18px;height:18px;margin:0;border-radius:4px;cursor:default;font-size:10px}
 .mleg .cc .ic{width:11px;height:11px}
 .cdet td{padding:0 10px 12px !important;text-align:left !important}
@@ -613,6 +620,7 @@ code{color:var(--acc-claro)}
   <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
   <symbol id="i-moeda" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5C14 8.6 13.1 8 12 8c-1.4 0-2.5.8-2.5 2s1 1.6 2.5 2 2.5.9 2.5 2-1.1 2-2.5 2c-1.1 0-2-.6-2.5-1.5M12 6.5V8M12 16v1.5"/></symbol>
   <symbol id="i-nota" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
+  <symbol id="i-selo" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6zM8.8 12l2.3 2.3 4.2-4.4"/></symbol>
   <symbol id="i-pasta" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6"/></symbol>
   <symbol id="i-desfazer" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
@@ -731,6 +739,7 @@ code{color:var(--acc-claro)}
         <button class="btn sec peq" id="bCertPdf"><svg class="ic" aria-hidden="true"><use href="#i-enviar"/></svg>Enviar PDFs</button>
         <button class="btn sec peq" id="bCertManual"><svg class="ic" aria-hidden="true"><use href="#i-mais"/></svg>Cadastrar à mão</button>
         <input type="file" id="cArq" accept="application/pdf,.pdf" multiple hidden>
+        <input type="file" id="cValArq" accept="application/pdf,.pdf" hidden>
         <input type="file" id="cPastaArq" webkitdirectory multiple hidden>
       </div>
     </div>
@@ -741,6 +750,7 @@ code{color:var(--acc-claro)}
     <div id="cPainel"></div>
     <div class="cbarra">
       <div class="seg" id="cVisoes" role="group" aria-label="Como ver as certidões"></div>
+      <button class="btn sec peq" id="cSemVal" aria-pressed="false" hidden></button>
       <input type="search" id="cBusca" aria-label="Buscar empresa" placeholder="Buscar empresa…">
     </div>
     <div id="cLista"></div>
@@ -923,6 +933,6 @@ code{color:var(--acc-claro)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" integrity="sha384-fCAW/rDWORTbQXSiB7mOg0QtQ5c+r0f544y6XoKjuVva0nMBlCpNUjiFeG5iMdS3" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="app.js?v=37"></script>
+<script src="app.js?v=38"></script>
 </body>
 </html>

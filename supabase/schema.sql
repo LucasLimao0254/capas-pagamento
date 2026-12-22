@@ -659,6 +659,10 @@ create table if not exists public.certidoes (
   alterado_por_nome text,
   check (emissao is null or emissao <= validade)
 );
+-- PDF da validação feita no site do emissor (no FGTS, o histórico do empregador); fica no mesmo bucket
+alter table public.certidoes add column if not exists validacao text;
+alter table public.certidoes drop constraint if exists certidoes_validacao_check;
+alter table public.certidoes add constraint certidoes_validacao_check check (validacao ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$');
 create index if not exists certidoes_validade_idx on public.certidoes (validade);
 create index if not exists certidoes_credor_idx on public.certidoes (public.norm_credor(credor));
 
@@ -716,7 +720,7 @@ create policy "certidoes: setores enviam" on storage.objects for insert to authe
               and name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$');
 create policy "certidoes: setores excluem" on storage.objects for delete to authenticated
   using (bucket_id = 'certidoes' and public.pode_certidoes()
-         and not exists (select 1 from public.certidoes c where c.arquivo = storage.objects.name));
+         and not exists (select 1 from public.certidoes c where c.arquivo = storage.objects.name or c.validacao = storage.objects.name));
 
 -- ============ Notificações no celular (Web Push) ============
 -- Fila (notificacoes) → função notify (Edge Function, a cada minuto pelo agendamento de

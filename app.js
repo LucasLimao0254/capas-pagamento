@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '36';
+const VERSAO = '37';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -879,18 +879,36 @@ async function lerArqPasta(f, lidos) {
   return lidos[k] = r;
 }
 const jaTemCert = (credor, x) => [...certidoes.values()].some(c => chaveVig(c) === chaveVig({ credor, tipo: x.tipo, descricao: x.descricao }) && c.validade >= x.validade);
-// De quem são os arquivos com este nome de empresa: a ligação já confirmada, o CNPJ já visto em outra certidão, ou o nome do PDF igual ao cadastrado
+// Mesmo nome com alguma palavra só na inicial: "J Exemplo Silva" = "João Exemplo Silva" (pelo menos duas palavras inteiras iguais)
+function credorAbreviado(nome) {
+  const pal = s => semAcento(s).toLowerCase().replace(/&/g, ' e ').replace(/\b(ltda|me|epp|eireli)\b/g, ' ').split(/[^a-z0-9]+/).filter(w => w && w !== 'e');
+  const a = pal(nome);
+  const l = [...credores.values()].filter(c => {
+    const b = pal(c.nome); if (b.length !== a.length) return false;
+    let iguais = 0;
+    return a.every((w, i) => w === b[i] ? (w.length > 1 && iguais++, true) : (w.length === 1 || b[i].length === 1) && w[0] === b[i][0]) && iguais >= 2;
+  });
+  return l.length === 1 ? l[0].nome : null;
+}
+// De quem são os arquivos com este nome de empresa: a ligação já confirmada, o CNPJ já visto em outra certidão, ou um credor
+// cadastrado com o nome que está nos documentos. Nome e CNPJ nos documentos e nenhum credor parecido: fornecedor novo.
+// Na dúvida (nome só parecido com o de um cadastrado), pergunta.
 function empresaDaPasta(k, l, ligadas) {
-  const conta = campo => { const m = new Map(); l.forEach(x => { const v = !x.socio && x.r[campo]; if (v) m.set(v, (m.get(v) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; };
+  const conta = campo => { const m = new Map(); l.forEach(x => { const v = !x.socio && x.r[campo]; if (v) m.set(v, (m.get(v) || 0) + 1); }); return [...m].sort((a, b) => b[1] - a[1]).map(x => x[0]); };
   l.forEach(x => { if (!cnpjOk(x.r.cnpj)) x.r = { ...x.r, cnpj: '' }; });
-  const cnpj = conta('cnpj'), nome = conta('nome'), lig = ligadas[k];
+  const cnpj = conta('cnpj')[0] || '', nomes = conta('nome'), nome = nomes[0] || '', ap = l[0].ap, lig = ligadas[k];
   if (lig) return lig.ignorar ? { ignorar: true } : { cnpj, nome, credor: credores.get(lig.id)?.nome || credorCadastrado(lig.nome) || lig.nome };
-  const visto = cnpj && [...certidoes.values()].find(c => c.cnpj === cnpj), come = s => s.replace(/&/g, ' e ');
-  const credor = visto?.credor || credorCadastrado(nome) || credorCadastrado(come(nome)) || credorCadastrado(l[0].ap);
+  const visto = cnpj && [...certidoes.values()].find(c => c.cnpj === cnpj), achar = g => { for (const n of [...nomes, ap]) { const c = g(n); if (c) return c; } return null; };
+  const credor = visto?.credor || achar(credorCadastrado) || achar(n => credorCadastrado(n.replace(/&/g, ' e '))) || achar(credorAbreviado);
   if (credor) return { cnpj, nome, credor };
   // sugestão: o único credor cadastrado que começa com o nome usado na pasta, ou um de nome parecido
-  const ini = norm(l[0].ap), comecam = ini.length > 3 ? [...credores.values()].filter(c => norm(c.nome).startsWith(ini)) : [];
-  return { cnpj, nome, sug: (comecam.length === 1 && comecam[0].nome) || credorParecido(nome) || credorParecido(l[0].ap) || nome || l[0].ap };
+  const ini = norm(ap), comecam = ini.length > 3 ? [...credores.values()].filter(c => norm(c.nome).startsWith(ini)) : [];
+  // todos os PDFs dela são imagem: vale o nome da pasta, se só um credor começa com essas mesmas palavras (o resumo mostra a ligação)
+  const palavras = s => ' ' + semAcento(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+  if (comecam.length === 1 && l.every(x => !x.r.comTexto) && palavras(comecam[0].nome).startsWith(palavras(ap))) return { cnpj, nome, credor: comecam[0].nome, peloNome: true };
+  const parecido = (comecam.length === 1 && comecam[0].nome) || achar(credorParecido);
+  if (!parecido && nome && cnpj && podeLancar()) return { cnpj, nome, credor: nome, novo: true };
+  return { cnpj, nome, sug: parecido || nome || ap };
 }
 async function importarDaPasta(arqs, { perguntar = true } = {}) {
   if (pastaLendo || !podeCertidoes()) return null;
@@ -913,7 +931,7 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
     ls.set('certPastaLidos', Object.fromEntries(Object.entries(lidos).filter(([k]) => usados.has(k))));
     const grupos = new Map();
     for (const x of prontos.filter(x => x.r)) { const k = x.k || '#' + chaveArq(x.f); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(x); }
-    const salvar = [], conferir = [], prontosJa = []; pastaPend = [];
+    const salvar = [], conferir = [], prontosJa = [], cadastrar = new Map(), peloNome = []; pastaPend = [];
     for (const [k, l] of grupos) {
       if (!l[0].k) { // nome fora do padrão: vale só o que o PDF diz
         const x = l[0], r = x.r, credor = (cnpjOk(r.cnpj) && [...certidoes.values()].find(c => c.cnpj === r.cnpj)?.credor) || credorCadastrado(r.nome) || '';
@@ -924,6 +942,8 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
       }
       const e = empresaDaPasta(k, l, ligadas);
       if (e.ignorar) continue;
+      if (e.novo) cadastrar.set(norm(e.credor), e.credor);
+      if (e.peloNome) peloNome.push(`${l[0].ap} = ${e.credor}`);
       if (!e.credor) { pastaPend.push({ k, ap: l[0].ap, n: l.length, ...e }); continue; }
       for (const x of l) {
         x.credor = e.credor; x.cnpj = x.socio ? '' : e.cnpj;
@@ -944,9 +964,18 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
     if (salvar.length && perguntar) {
       const emps = new Set(salvar.map(x => norm(x.credor))).size;
       if (!await confirmar('Importar certidões da pasta?', [`${plu(salvar.length, 'certidão', 'certidões')} de ${plu(emps, 'empresa', 'empresas')} ${salvar.length === 1 ? 'será salva' : 'serão salvas'}.`,
+        cadastrar.size && `${plu(cadastrar.size, 'fornecedor novo será cadastrado', 'fornecedores novos serão cadastrados')}: ${[...cadastrar.values()].join('; ')}.`,
+        peloNome.length && `Ligadas pelo nome do arquivo (PDFs sem texto): ${peloNome.join('; ')}.`,
         conferir.length && `${plu(conferir.length, 'fica', 'ficam')} para você conferir.`, pastaPend.length && `${plu(pastaPend.length, 'empresa precisa', 'empresas precisam')} ser confirmada${pastaPend.length === 1 ? '' : 's'}.`,
         n.antigas && `${plu(n.antigas, 'antiga, já substituída, fica', 'antigas, já substituídas, ficam')} de fora.`].filter(Boolean).join('\n'), 'Importar')) { pastaInfo = 'importação cancelada'; return null; }
     }
+    for (const [k, nome] of cadastrar) {
+      try { const { data: c, error } = await sb.rpc('criar_credor', { p_nome: nome }); if (error) throw error; credores.set(c.id, c); n.novos = (n.novos || 0) + 1; }
+      catch (e) { // sem o cadastro, as certidões dela ficam para a próxima conferência
+        console.warn('credor', e); const l = salvar.filter(x => norm(x.credor) === k); l.forEach(x => salvar.splice(salvar.indexOf(x), 1)); n.falhas += l.length;
+      }
+    }
+    if (cadastrar.size) atualizarListaCredores();
     n.copiando = novos.length - prontos.length;
     if (!n.copiando) ls.set('certPastaAtiva', true); // daqui em diante confere sozinho
     const fila = salvar.map(item), total = fila.length; let feitas = 0;
@@ -961,7 +990,7 @@ async function importarDaPasta(arqs, { perguntar = true } = {}) {
     await Promise.all([trabalhar(), trabalhar(), trabalhar()]);
     for (const x of conferir) if (!cFila.some(q => q.chave === chaveArq(x.f))) { cFila.push(item(x)); n.conferir++; }
     pastaInfo = `conferida às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
-    const partes = [n.salvas && plu(n.salvas, 'importada', 'importadas'), n.conferir && `${n.conferir} para conferir`, n.falhas && plu(n.falhas, 'não salva', 'não salvas'), pastaPend.length && plu(pastaPend.length, 'empresa a confirmar', 'empresas a confirmar'),
+    const partes = [n.salvas && plu(n.salvas, 'importada', 'importadas'), n.novos && plu(n.novos, 'fornecedor novo cadastrado', 'fornecedores novos cadastrados'), n.conferir && `${n.conferir} para conferir`, n.falhas && plu(n.falhas, 'não salva', 'não salvas'), pastaPend.length && plu(pastaPend.length, 'empresa a confirmar', 'empresas a confirmar'),
       n.copiando && `${plu(n.copiando, 'arquivo ainda sendo copiado, verifique', 'arquivos ainda sendo copiados, verifique')} de novo em instantes`, n.abertas && plu(n.abertas, 'arquivo não abriu', 'arquivos não abriram')].filter(Boolean);
     if (partes.length || perguntar) toast('Pasta: ' + (partes.join(', ') || 'nada novo') + '.', 5000);
     return n;

@@ -84,6 +84,7 @@ Com o app aberto, ele confere a pasta ao abrir, ao voltar para a janela e a cada
 e a pasta é escolhida a cada vez. O nome do arquivo é usado neste padrão: `Empresa - CND estadual - val 25-12-2026.pdf`
 (tipos: CND/CNDA estadual ou municipal, CND federal, CNDT trabalhista, CRF FGTS; outros entram como "outra").
 Terminados em `- validação` ou `- histórico do empregador`, consultas do Simples e SICAF são ignorados. De cada empresa e tipo entra só a de validade mais longe.
+A empresa é achada pelo nome e CNPJ que estão nos documentos; fornecedor novo (com nome e CNPJ no documento e nenhum parecido na lista) é cadastrado sozinho por quem é do Compras ou administrador. PDFs sem texto usam o nome da pasta, se só um credor começa com ele. Na dúvida, o app pergunta.
 A ligação com a pasta, as empresas confirmadas e a lista do que já foi importado ficam guardadas só naquele computador.
 
 ## Atualizações do banco

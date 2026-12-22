@@ -424,7 +424,7 @@ drop trigger if exists credor_novo on public.processos;
 create trigger credor_novo after insert or update on public.processos
   for each row execute function public.credor_novo();
 
--- Renomear (corrige também os processos com esse credor). Se o novo nome já existir, junta os dois.
+-- Renomear (corrige também os processos, mensalidades e certidões com esse credor). Se o novo nome já existir, junta os dois.
 create or replace function public.renomear_credor(p_id bigint, p_nome text) returns void
 language plpgsql security definer set search_path = public as $$
 declare velho credores; alvo bigint; n text := btrim(regexp_replace(coalesce(p_nome, ''), '\s+', ' ', 'g'));
@@ -442,6 +442,7 @@ begin
   end if;
   update processos set credor = n where credor <> 'Diárias' and norm_credor(credor) = velho.nome_norm and credor <> n;
   update mensais set credor = n where norm_credor(credor) = velho.nome_norm and credor <> n;
+  update certidoes set credor = n where norm_credor(credor) = velho.nome_norm and credor <> n;
 end $$;
 
 -- Cadastrar um credor à mão (Compras e administrador). Se já existir com outra grafia, devolve o que já existe.

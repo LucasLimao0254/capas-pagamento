@@ -1,4 +1,16 @@
 'use strict';
+/* ===================== Versão ===================== */
+// O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
+// e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
+// app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
+const VERSAO = '33';
+if (document.documentElement.dataset.versao !== VERSAO) {
+  let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
+  if (!ja) {
+    fetch(location.pathname, { cache: 'reload' }).catch(() => { }).then(() => location.reload());
+    throw new Error('Tela de outra versão: recarregando.');
+  }
+}
 /* ===================== Fluxo do processo ===================== */
 // setor = quem pode mexer no processo nesta etapa (o administrador pode tudo)
 const ETAPAS = [
@@ -47,13 +59,16 @@ const montante = p => p.valor != null ? p.valor : (p.valor_liquido || 0);
 const ACENTOS = 'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ', SEM_ACENTO = 'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy';
 const semAcento = s => String(s || '').replace(/[^\x00-\x7f]/g, c => { const i = ACENTOS.indexOf(c); return i < 0 ? c : SEM_ACENTO[i]; });
 const norm = s => semAcento(s).toLowerCase().replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, '').replace(/[^a-z0-9]/g, '');
+// Valor em reais: "1.250" e "1.250,00" são mil duzentos e cinquenta; "1250.5" também vale. O que deixa dúvida
+// (ex.: "1,250.00") devolve null: quem chama usa valorInvalido para avisar em vez de gravar em branco.
+const limpaNum = s => String(s ?? '').replace(/[R$\s]/g, '');
 function parseNum(s) {
-  s = String(s ?? '').replace(/[R$\s]/g, '');
-  if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  const n = Number(s);
-  return Number.isFinite(n) ? r2(n) : null;
+  if (typeof s === 'number') return Number.isFinite(s) ? r2(s) : null;
+  s = limpaNum(s);
+  if (/^-?(\d{1,3}(\.\d{3})+|\d+)(,\d{0,2})?$/.test(s)) return r2(Number(s.replace(/\./g, '').replace(',', '.')));
+  return /^-?\d+\.\d{1,2}$/.test(s) ? r2(Number(s)) : null;
 }
+const valorInvalido = s => !!limpaNum(s) && parseNum(s) == null;
 let toastT;
 function toast(msg, ms = 2800) {
   const t = $('toast'); t.textContent = msg; t.style.display = 'block';
@@ -141,20 +156,37 @@ async function limparVazios() {
     && Date.now() - new Date(p.criado_em).getTime() > 30 * 60000 && podeExcluir(p));
   for (const p of velhos) await excluir(p.id, false).catch(() => { });
 }
+// O processo aberto no editor foi excluído ou movido por outra pessoa
+function conferirEditorAberto() {
+  if (!editId) return;
+  const c = processos.get(editId);
+  if (!c) { fecharEditor(); toast('Este processo foi excluído por outra pessoa.'); return; }
+  if (c.status === editEtapa) return;
+  // Movido: atualiza etapa e permissões sem apagar o que foi digitado
+  editEtapa = c.status; aplicarEstadoEditor(c);
+  $('edErro').textContent = `Atenção: ${c.status_por_nome || 'outra pessoa'} moveu este processo para "${etInfo(c.status).n}. ${etInfo(c.status).label}". O que você digitou ainda não foi salvo.`;
+}
+// Busca tudo de novo depois de ficar sem conexão (o tempo real não reenvia o que perdeu). Se falhar, tenta outra vez.
+let recarregarT;
+async function recarregarTudo(tentativa = 1) {
+  clearTimeout(recarregarT);
+  if (!usuario) return;
+  try { await carregarTudo(); conferirEditorAberto(); }
+  catch (e) {
+    console.warn('recarregar', e);
+    if (tentativa < 6) recarregarT = setTimeout(() => recarregarTudo(tentativa + 1), 5000 * tentativa);
+    else toast('Não foi possível atualizar os dados. Feche e abra o app.', 5000);
+  }
+}
 function assinarTempoReal() {
   if (canal) sb.removeChannel(canal);
+  let jaEntrou = false; // conectou uma vez: a próxima conexão é a volta de uma queda
   canal = sb.channel('processos')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'processos' }, ev => {
       if (ev.eventType === 'DELETE') processos.delete(ev.old.id);
       else processos.set(ev.new.id, normalizar(ev.new));
       podarSelecao(); agendarRender();
-      if (editId && ev.eventType === 'DELETE' && ev.old.id === editId) { fecharEditor(); toast('Este processo foi excluído por outra pessoa.'); }
-      else if (editId && ev.new && ev.new.id === editId && ev.new.status !== editEtapa) {
-        // Outra pessoa moveu o processo aberto: atualiza etapa e permissões sem apagar o que foi digitado
-        const c = processos.get(editId);
-        editEtapa = c.status; aplicarEstadoEditor(c);
-        $('edErro').textContent = `Atenção: ${c.status_por_nome || 'outra pessoa'} moveu este processo para "${etInfo(c.status).n}. ${etInfo(c.status).label}". O que você digitou ainda não foi salvo.`;
-      }
+      if (editId && (ev.new?.id || ev.old?.id) === editId) conferirEditorAberto();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'perfis' }, ev => {
       if (ev.eventType === 'DELETE') perfis.delete(ev.old.id); else perfis.set(ev.new.id, ev.new);
@@ -181,7 +213,9 @@ function assinarTempoReal() {
       else mensaisMeses.set(chaveMes(ev.new.mensal_id, ev.new.mes), ev.new);
       agendarRender();
     })
-    .subscribe(st => { $('hInfo').innerHTML = `<span class="ponto ${st === 'SUBSCRIBED' ? '' : 'off'}"></span>${st === 'SUBSCRIBED' ? 'ao vivo' : 'reconectando'}`; });
+    .subscribe(st => { $('hInfo').innerHTML = `<span class="ponto ${st === 'SUBSCRIBED' ? '' : 'off'}"></span>${st === 'SUBSCRIBED' ? 'ao vivo' : 'reconectando'}`;
+      if (st === 'SUBSCRIBED') { if (jaEntrou) recarregarTudo(); jaEntrou = true; }
+    });
 }
 async function atualizar(id, campos) {
   const { data, error } = await sb.from('processos').update(campos).eq('id', id).select();
@@ -596,7 +630,7 @@ const TIPOS_PRINC = ['federal', 'fgts', 'trabalhista', 'estadual', 'estadual_da'
 const PDF_JS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 let certidoes = new Map();
 let idxCert = null;      // credor (norm) → certidões vigentes
-let cMes = null, cDia = null, cModo = 'prox'; // cMes: 'aaaa-mm' (o mês atual na primeira vez)
+// (estado da tela de certidões: veja cVisao, cFiltro e cAberta mais abaixo)
 let cFila = [], cSeq = 0; // certidões esperando revisão (lidas dos PDFs ou em edição)
 
 async function carregarCertidoes() {
@@ -605,7 +639,8 @@ async function carregarCertidoes() {
   certidoes = new Map(data.map(c => [c.id, c])); idxCert = null;
 }
 const diasAte = d => Math.round((Date.parse(d) - Date.parse(hojeISO())) / 864e5);
-const stCert = c => { const d = diasAte(c.validade); return d < 0 ? 'vencida' : d <= 7 ? 'vence' : 'ok'; };
+const AVISO_DIAS = 7; // "vence em breve": faltam até 7 dias
+const stCert = c => { const d = diasAte(c.validade); return d < 0 ? 'vencida' : d <= AVISO_DIAS ? 'vence' : 'ok'; };
 const nomeTipo = c => c.tipo === 'outra' ? (c.descricao || 'Outra certidão') : TIPOS_CERT[c.tipo].replace(/ \(.*\)$/, '') + (/_da$/.test(c.tipo) ? ' (dívida ativa)' : '');
 const chaveVig = c => norm(c.credor) + '|' + c.tipo + (c.tipo === 'outra' ? '|' + norm(c.descricao) : '');
 function vigentes() {
@@ -687,7 +722,7 @@ async function lerPdfsCertidoes(arquivos) {
   const pdfs = arquivos.filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
   if (pdfs.length < arquivos.length) toast('Só arquivos PDF são lidos aqui.', 3500);
   if (!pdfs.length) return;
-  cModo = 'cal'; $('cLendo').hidden = false; $('cLendo').textContent = `Lendo ${pdfs.length === 1 ? 'o PDF' : pdfs.length + ' PDFs'}…`;
+  $('cLendo').hidden = false; $('cLendo').textContent = `Lendo ${pdfs.length === 1 ? 'o PDF' : pdfs.length + ' PDFs'}…`;
   for (const f of pdfs) {
     const arq = { blob: f, nome: f.name, path: null };
     if (f.size > 10 * 1024 * 1024) { toast(`${f.name}: maior que 10 MB.`, 4000); continue; }
@@ -717,8 +752,8 @@ function editarCertidao(id) {
     validade: c.validade, emissao: c.emissao || '', aviso: '' });
   renderCertidoes(); $('cRev').scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
-function novaCertidaoManual() {
-  cFila.unshift({ k: ++cSeq, id: null, arq: null, pagina: null, credor: '', lido: '', cnpj: '', tipo: 'federal', descricao: '', validade: '', emissao: '', aviso: '' });
+function novaCertidaoManual(credor = '') {
+  cFila.unshift({ k: ++cSeq, id: null, arq: null, pagina: null, credor, lido: '', cnpj: '', tipo: 'federal', descricao: '', validade: '', emissao: '', aviso: '' });
   renderCertidoes(); $('cRev').scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 async function salvarCertidao(it, silencioso) {
@@ -778,84 +813,170 @@ async function verPdfCertidao(path, pagina, blob) {
   if (w) w.location.href = data.signedUrl + pg; else location.href = data.signedUrl + pg;
 }
 
-/* ---- Tela ---- */
+/* ---- Tela: monitoramento das certidões por empresa ---- */
+// Toda empresa deve ter as 5 certidões básicas. As de dívida ativa (estadual e municipal) são opcionais:
+// nem todo órgão emite separado. A situação da empresa é a pior das certidões dela.
+const BASICAS = ['federal', 'fgts', 'trabalhista', 'estadual', 'municipal'];
+const COLS_CERT = [['federal', 'Federal', 'FED'], ['fgts', 'FGTS', 'FGTS'], ['trabalhista', 'Trabalhista', 'TRAB'], ['estadual', 'Estadual', 'EST'],
+  ['estadual_da', 'Estadual (dívida ativa)', 'EST<small>DA</small>'], ['municipal', 'Municipal', 'MUN'], ['municipal_da', 'Municipal (dívida ativa)', 'MUN<small>DA</small>']];
+const ROT_EMP = { vencida: 'Irregular', vence: 'Vence em breve', falta: 'Incompleta', sem: 'Sem certidão', ok: 'Regular' };
+const FILTRO_EMP = { vencida: 'com certidão vencida', vence: 'com certidão vencendo', falta: 'incompletas', sem: 'sem nenhuma certidão', ok: 'regulares' };
+const CLS_EMP = { vencida: 'atrasada', vence: 'pendente', falta: '', sem: '', ok: 'chegou' };
+let cVisao = ls.get('cVisao', 'empresas'); // 'empresas' (grade) ou 'agenda' (vencimentos)
+let cFiltro = null, cAberta = null, cLimite = 100;
+const plu = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const nomeCol = k => (COLS_CERT.find(c => c[0] === k) || [k, TIPOS_CERT[k] || k])[1];
+
+// Todas as empresas: as da lista de credores, as que têm processo em aberto e as que têm certidão
+// (as sem nenhuma certidão também aparecem: são as que mais precisam de atenção)
+function empresasCert() {
+  const m = new Map();
+  const empresa = nome => {
+    const k = norm(nome); if (!k || k === 'diarias') return null;
+    if (!m.has(k)) m.set(k, { k, nome, por: new Map(), outras: [], abertos: 0 });
+    return m.get(k);
+  };
+  for (const c of credores.values()) empresa(c.nome);
+  for (const p of processos.values()) {
+    if (p.diarias || p.leitura !== 'ok' || ['pos_pagamento', 'concluido'].includes(p.status)) continue;
+    const e = empresa(p.credor); if (e) e.abertos++;
+  }
+  for (const c of vigentes()) {
+    const e = empresa(c.credor); if (!e) continue;
+    if (c.tipo === 'outra') e.outras.push(c); else e.por.set(c.tipo, c);
+  }
+  for (const e of m.values()) {
+    e.todas = [...e.por.values(), ...e.outras];
+    e.nVenc = e.todas.filter(c => stCert(c) === 'vencida').length;
+    e.nVence = e.todas.filter(c => stCert(c) === 'vence').length;
+    e.faltam = BASICAS.filter(t => !e.por.has(t));
+    e.st = e.nVenc ? 'vencida' : e.nVence ? 'vence' : !e.todas.length ? 'sem' : e.faltam.length ? 'falta' : 'ok';
+    e.prox = e.todas.filter(c => stCert(c) !== 'vencida').sort((a, b) => a.validade.localeCompare(b.validade))[0] || null;
+    e.cnpj = e.todas.find(c => c.cnpj)?.cnpj || '';
+  }
+  // a mais urgente primeiro; no mesmo nível, a que vence antes
+  const ord = { vencida: 0, vence: 1, falta: 2, sem: 3, ok: 4 };
+  return [...m.values()].sort((a, b) => ord[a.st] - ord[b.st] || (a.st === 'sem' && b.abertos - a.abertos) || (a.prox?.validade || '9').localeCompare(b.prox?.validade || '9') || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+
+// Em quais cartões do painel a empresa conta: uma irregular pode também ter certidão vencendo ou faltando
+const noCartao = (e, st) => st === 'vencida' ? e.nVenc > 0 : st === 'vence' ? e.nVence > 0 : st === 'falta' ? !!e.todas.length && !!e.faltam.length : e.st === st;
+
 function renderCertidoes() {
   if (!usuario) return;
-  const pode = podeCertidoes(), vig = vigentes(), hoje = hojeISO();
-  const nVenc = vig.filter(c => stCert(c) === 'vencida').length, nVence = vig.filter(c => stCert(c) === 'vence').length;
-  $('navCert').textContent = nVenc + nVence || ''; $('navCert').hidden = !(nVenc + nVence);
+  const pode = podeCertidoes(), vig = vigentes();
+  const nAlerta = vig.filter(c => stCert(c) !== 'ok').length;
+  $('navCert').textContent = nAlerta || ''; $('navCert').hidden = !nAlerta;
   if (abaAtual !== 'certidoes') return;
-  cMes ||= mesAtual();
-  $('cBotoes').hidden = !pode;
-  $('cResumo').innerHTML = vig.length ? `<div class="mcont">${nVenc ? `<span class="mst atrasada">${nVenc} vencida${nVenc === 1 ? '' : 's'}</span>` : ''}${nVence ? `<span class="mst pendente">${nVence} vence${nVence === 1 ? '' : 'm'} em até 7 dias</span>` : ''}<span class="mst chegou">${vig.length - nVenc - nVence} em dia</span></div>` : '';
-  $('cChips').innerHTML = [['prox', 'Próximos 30 dias'], ['cal', 'Calendário'], ['credor', 'Por credor'], ['vencidas', `Vencidas (${nVenc})`]]
-    .map(([k, t]) => `<button data-cmodo="${k}" class="${cModo === k ? 'on' : ''}">${t}</button>`).join('');
+  $('cEntrada').hidden = !pode;
   renderRevisao();
-  $('cCal').hidden = cModo !== 'cal'; $('cBusca').hidden = cModo !== 'credor';
-  if (cModo === 'cal') {
-    $('cMes').textContent = nomeMes(cMes).replace(/^./, ch => ch.toUpperCase());
-    $('cHoje').hidden = cMes === mesAtual();
-    const doMes = vig.filter(c => c.validade.slice(0, 7) === cMes);
-    $('cGrade').innerHTML = gradeCert(doMes, hoje);
-    const lst = (cDia ? doMes.filter(c => c.validade === cDia) : doMes).sort((a, b) => a.validade.localeCompare(b.validade) || a.credor.localeCompare(b.credor, 'pt-BR'));
-    $('cLista').innerHTML = (cDia ? `<div class="cfiltro">Vencimentos em ${dataDia(cDia)} <button class="btn sec peq" data-cdia="">Ver o mês todo</button></div>` : '') +
-      (lst.length ? lst.map(itemCert).join('') : `<div class="vazio">${certidoes.size ? `Nenhuma certidão vence ${cDia ? 'neste dia' : 'neste mês'}.` : 'Nenhuma certidão cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>Enviar PDFs</b>: o app lê a validade de cada certidão.` : '')}</div>`);
-  } else if (cModo === 'prox') {
-    // vencidas e as que vencem nos próximos 30 dias, da mais urgente para a mais distante
-    const lst = vig.filter(c => diasAte(c.validade) <= 30).sort((a, b) => a.validade.localeCompare(b.validade) || a.credor.localeCompare(b.credor, 'pt-BR'));
-    $('cLista').innerHTML = lst.length ? lst.map(itemCert).join('')
-      : `<div class="vazio">${certidoes.size ? 'Nenhuma certidão vence nos próximos 30 dias.' : 'Nenhuma certidão cadastrada.' + (pode ? `<br>${pc ? 'Clique' : 'Toque'} em <b>Enviar PDFs</b>: o app lê a validade de cada certidão.` : '')}</div>`;
-  } else if (cModo === 'vencidas') {
-    const lst = vig.filter(c => stCert(c) === 'vencida').sort((a, b) => b.validade.localeCompare(a.validade));
-    $('cLista').innerHTML = lst.length ? lst.map(itemCert).join('') : '<div class="vazio">Nenhuma certidão vencida.</div>';
-  } else {
-    const q = norm($('cBusca').value), grupos = new Map();
-    for (const c of vig) { const k = norm(c.credor); if (q && !k.includes(q)) continue; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(c); }
-    const ordem = [...grupos.values()].sort((a, b) => a[0].credor.localeCompare(b[0].credor, 'pt-BR'));
-    $('cLista').innerHTML = ordem.slice(0, 60).map(credorCert).join('') +
-      (ordem.length > 60 ? `<p class="muted">Mostrando 60 de ${ordem.length}. Use a busca.</p>` : '') +
-      (!ordem.length ? `<div class="vazio">${q ? 'Nenhum credor com esse nome.' : 'Nenhuma certidão cadastrada.'}</div>` : '');
+  const emps = empresasCert(), cont = {};
+  for (const st of Object.keys(ROT_EMP)) cont[st] = emps.filter(e => noCartao(e, st)).length;
+  const nCV = vig.filter(c => stCert(c) === 'vencida').length, nCE = vig.filter(c => stCert(c) === 'vence').length;
+  // Painel: quantas empresas em cada situação (clicar filtra a grade)
+  const tile = (st, titulo, sub) => `<button class="ctile ${st}${cFiltro === st ? ' on' : ''}" data-cfil="${st}" aria-pressed="${cFiltro === st}">
+    <b>${cont[st]}</b><span>${titulo}</span><small>${sub}</small></button>`;
+  $('cPainel').innerHTML = emps.length ? `<div class="ctiles">
+    ${tile('vencida', cont.vencida === 1 ? 'Irregular' : 'Irregulares', nCV ? plu(nCV, 'certidão vencida', 'certidões vencidas') : 'nenhuma vencida')}
+    ${tile('vence', 'Vencem em breve', nCE ? `${plu(nCE, 'certidão', 'certidões')} em até ${AVISO_DIAS} dias` : `nada nos próximos ${AVISO_DIAS} dias`)}
+    ${tile('falta', cont.falta === 1 ? 'Incompleta' : 'Incompletas', 'falta certidão básica')}
+    ${tile('sem', 'Sem certidão', 'nenhuma cadastrada')}
+    ${tile('ok', cont.ok === 1 ? 'Regular' : 'Regulares', 'tudo em dia')}</div>` : '';
+  $('cVisoes').hidden = !emps.length;
+  $('cVisoes').innerHTML = [['empresas', `Por empresa (${emps.length})`], ['agenda', 'Vencimentos']]
+    .map(([k, t]) => `<button data-cvis="${k}" class="${cVisao === k ? 'on' : ''}" aria-pressed="${cVisao === k}">${t}</button>`).join('');
+  $('cBusca').hidden = !emps.length;
+  const q = norm($('cBusca').value);
+  if (!emps.length) {
+    $('cLista').innerHTML = `<div class="vazio">Nenhuma empresa cadastrada.${pode ? `<br>Use <b>Enviar PDFs</b> ou <b>Cadastrar à mão</b> acima: o app acompanha a validade de cada certidão de cada empresa.` : ''}</div>`;
+    return;
   }
+  if (cVisao === 'agenda') { $('cLista').innerHTML = agendaCertHtml(vig.filter(c => !q || norm(c.credor).includes(q))); return; }
+  const lst = emps.filter(e => (!cFiltro || noCartao(e, cFiltro)) && (!q || e.k.includes(q) || norm(e.nome).includes(q)));
+  if (cAberta && !lst.some(e => e.k === cAberta)) cAberta = null;
+  const filtroTxt = cFiltro ? `<div class="cfiltro"><span>Mostrando: empresas <b>${FILTRO_EMP[cFiltro]}</b></span><button class="btn sec peq" data-cfil="">Ver todas</button></div>` : '';
+  $('cLista').innerHTML = filtroTxt + (lst.length ? gradeCertHtml(lst.slice(0, cLimite), pode) +
+    (lst.length > cLimite ? `<div class="row" style="margin:10px 0"><button class="btn sec" data-cmais>Mostrar mais (${lst.length - cLimite} restantes)</button></div>` : '')
+    : `<div class="vazio">${q ? 'Nenhuma empresa com esse nome.' : 'Nenhuma empresa nesta situação.'}</div>`);
 }
-function gradeCert(doMes, hoje) {
-  const [a, m] = cMes.split('-').map(Number), pri = new Date(a, m - 1, 1).getDay(), nd = new Date(a, m, 0).getDate();
-  const porDia = new Map(); doMes.forEach(c => porDia.set(c.validade, [...(porDia.get(c.validade) || []), c]));
-  let h = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map(d => `<span class="csem" aria-hidden="true">${d}</span>`).join('') + '<span></span>'.repeat(pri);
-  for (let d = 1; d <= nd; d++) {
-    const iso = `${cMes}-${String(d).padStart(2, '0')}`, l = porDia.get(iso) || [];
-    const st = !l.length ? '' : l.some(c => stCert(c) === 'vencida') ? 'vencida' : l.some(c => stCert(c) === 'vence') ? 'vence' : 'ok';
-    h += `<button class="cdia ${st}${iso === hoje ? ' hoje' : ''}${iso === cDia ? ' sel' : ''}" data-cdia="${l.length ? iso : ''}" ${l.length ? '' : 'disabled'}
-      aria-label="${d} de ${MESES[m - 1]}${l.length ? `: ${l.length} certidã${l.length === 1 ? 'o vence' : 'ões vencem'}` : ''}">${d}${l.length ? `<span>${l.length}</span>` : ''}</button>`;
+
+// Grade: uma linha por empresa, uma coluna por tipo de certidão
+function gradeCertHtml(emps, pode) {
+  const temOutras = emps.some(e => e.outras.length);
+  const cols = temOutras ? [...COLS_CERT, ['outra', 'Outras certidões', 'OUT']] : COLS_CERT;
+  const linha = e => {
+    const aberta = cAberta === e.k;
+    return `<tbody class="${aberta ? 'aberta' : ''}"><tr class="crow ${e.st}"><th scope="row"><button class="mnome" data-cemp="${esc(e.k)}" aria-expanded="${aberta}">
+      <span>${esc(e.nome)}</span><small>${resumoEmp(e)}</small></button></th>${cols.map(([k]) => celCert(e, k)).join('')}</tr>
+      ${aberta ? `<tr class="cdet"><td colspan="${cols.length + 1}">${detEmpHtml(e, pode)}</td></tr>` : ''}</tbody>`;
+  };
+  return `<div class="card mgrd cgrd"><table class="mtab ctab">
+    <colgroup><col>${cols.map(() => '<col class="cc-col">').join('')}</colgroup>
+    <thead><tr><th class="mcol" scope="col">Empresa</th>${cols.map(([, nome, ab]) => `<th scope="col" title="${nome}"><span aria-hidden="true">${ab}</span><span class="sr">${nome}</span></th>`).join('')}</tr></thead>
+    ${emps.map(linha).join('')}</table>
+    <div class="mleg"><span><i class="cc ok">${ic('ok')}</i>Em dia</span><span><i class="cc vence">5</i>Vence em até ${AVISO_DIAS} dias (dias que faltam)</span>
+      <span><i class="cc vencida">!</i>Vencida</span><span><i class="cc falta"></i>Falta</span><span><i class="cc falta opc"></i>Opcional, não cadastrada</span></div></div>`;
+}
+function resumoEmp(e) {
+  const nf = e.faltam.length, faltam = nf ? ` · ${nf === 1 ? 'falta 1' : 'faltam ' + nf}` : '';
+  if (e.st === 'sem') return e.abertos ? `Nenhuma certidão · ${plu(e.abertos, 'processo em aberto', 'processos em aberto')}` : 'Nenhuma certidão';
+  if (e.st === 'vencida') return `<b class="cerr">${plu(e.nVenc, 'vencida', 'vencidas')}</b>${e.nVence ? ` · ${plu(e.nVence, 'vence', 'vencem')} logo` : ''}${faltam}`;
+  if (e.st === 'vence') return `<b class="cwarn">${esc(nomeTipo(e.prox))} ${quandoVence(e.prox)}</b>${faltam}`;
+  if (e.st === 'falta') return `Falta: ${e.faltam.map(nomeCol).join(', ')}`;
+  return e.prox ? `Próximo vencimento: ${dataDia(e.prox.validade)}` : '';
+}
+function celCert(e, k) {
+  const lst = k === 'outra' ? e.outras : e.por.has(k) ? [e.por.get(k)] : [];
+  if (!lst.length) {
+    if (k === 'outra') return '<td></td>';
+    const opc = !BASICAS.includes(k);
+    return `<td><button class="cc falta${opc ? ' opc' : ''}" data-cemp="${esc(e.k)}" title="${nomeCol(k)}: ${opc ? 'não cadastrada (opcional)' : 'falta'}" aria-label="${esc(e.nome)}, ${nomeCol(k)}: ${opc ? 'não cadastrada, opcional' : 'falta'}"></button></td>`;
   }
-  return h;
+  const c = lst.reduce((a, b) => (PIOR_ST[stCert(b)] < PIOR_ST[stCert(a)] || (stCert(b) === stCert(a) && b.validade < a.validade) ? b : a));
+  const st = stCert(c), d = diasAte(c.validade);
+  const marca = st === 'vencida' ? '!' : st === 'vence' ? (d === 0 ? 'H' : d) : ic('ok');
+  const info = `${k === 'outra' ? esc(nomeTipo(c)) : nomeCol(k)}: ${ROT_ST[st].toLowerCase()}, válida até ${dataDia(c.validade)} (${quandoVence(c)})${lst.length > 1 ? ` · ${lst.length} certidões` : ''}`;
+  return `<td><button class="cc ${st}" data-cemp="${esc(e.k)}" title="${info}" aria-label="${esc(e.nome)}, ${info}"><i>${marca}</i><small>${dataCurtaCert(c.validade)}</small></button></td>`;
 }
-function acoesCert(c) {
-  const pode = podeCertidoes();
-  return (c.arquivo ? `<button class="btn sec peq" data-cver="${c.id}">Ver PDF</button>` : '') +
-    (pode ? `<button class="btn sec peq" data-cedit="${c.id}">Editar</button><button class="btn per peq" data-cdel="${c.id}">Excluir</button>` : '');
-}
-const ROT_ST = { vencida: 'Vencida', vence: 'Vence logo', ok: 'Em dia' }, CLS_ST = { vencida: 'atrasada', vence: 'pendente', ok: 'chegou' };
-function itemCert(c) {
-  const st = stCert(c);
-  return `<div class="proc cert ${st}">
-    <div class="t"><span>${esc(c.credor)}</span><span class="mst ${CLS_ST[st]}">${ROT_ST[st]}</span></div>
-    <div class="d">${esc(nomeTipo(c))} · válida até ${dataDia(c.validade)} (${quandoVence(c)})</div>
-    ${c.cnpj ? `<div class="d muted">CNPJ ${fmtCnpj(c.cnpj)}${c.emissao ? ` · emitida em ${dataDia(c.emissao)}` : ''}</div>` : ''}
-    <div class="acoes">${acoesCert(c)}</div>
+const PIOR_ST = { vencida: 0, vence: 1, ok: 2 };
+const dataCurtaCert = iso => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}`;
+// Detalhe da empresa, aberto na própria grade
+function detEmpHtml(e, pode) {
+  const item = (k, c) => {
+    if (!c) {
+      const opc = !BASICAS.includes(k);
+      return `<li class="${opc ? 'opc' : 'falta'}"><span class="cn">${nomeCol(k)}</span><span class="cv">${opc ? '<span class="muted">Não cadastrada (opcional)</span>' : '<span class="mst">Falta</span>'}</span><span class="ca"></span></li>`;
+    }
+    const st = stCert(c);
+    return `<li class="${st}"><span class="cn">${esc(c.tipo === 'outra' ? nomeTipo(c) : nomeCol(k))}</span>
+      <span class="cv"><span class="mst ${CLS_ST[st]}">${ROT_ST[st]}</span> até <b>${dataDia(c.validade)}</b> <span class="muted">· ${quandoVence(c)}${c.emissao ? ` · emitida em ${dataDia(c.emissao)}` : ''}</span></span>
+      <span class="ca">${c.arquivo ? `<button class="lnk" data-cver="${c.id}">PDF</button>` : ''}${pode ? `<button class="lnk" data-cedit="${c.id}">Editar</button><button class="lnk per" data-cdel="${c.id}">Excluir</button>` : ''}</span></li>`;
+  };
+  return `<div class="cdet-in">
+    <div class="cdet-top"><div><span class="mst ${CLS_EMP[e.st]}">${ROT_EMP[e.st]}</span>${e.cnpj ? `<span class="muted"> CNPJ ${fmtCnpj(e.cnpj)}</span>` : ''}</div>
+      <button class="fechar" data-cfechar aria-label="Fechar detalhe">${ic('x')}</button></div>
+    <ul class="clist">${COLS_CERT.map(([k]) => item(k, e.por.get(k))).join('')}${e.outras.map(c => item('outra', c)).join('')}</ul>
+    ${pode ? `<div class="acoes"><button class="btn cont peq" data-cnova="${esc(e.nome)}">${ic('mais')}Adicionar certidão desta empresa</button></div>` : ''}
   </div>`;
 }
-const fmtCnpj = s => s.length === 14 ? s.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : s.length === 11 ? s.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4') : s;
-function credorCert(lst) {
-  const por = new Map(lst.map(c => [c.tipo === 'outra' ? 'outra|' + c.id : c.tipo, c]));
-  const linhas = [...TIPOS_PRINC, ...[...por.keys()].filter(k => k.startsWith('outra|'))].map(k => {
-    const c = por.get(k);
-    if (!c) return `<div class="cl falta"><span>${esc(TIPOS_CERT[k].replace(/ \(.*\)$/, '') + (/_da$/.test(k) ? ' (dívida ativa)' : ''))}</span><span class="muted">não cadastrada</span></div>`;
-    const st = stCert(c);
-    return `<div class="cl"><span>${esc(nomeTipo(c))}</span><span><span class="mst ${CLS_ST[st]}">${dataDia(c.validade)}</span>
-      ${c.arquivo ? `<button class="lnk" data-cver="${c.id}">PDF</button>` : ''}${podeCertidoes() ? `<button class="lnk" data-cedit="${c.id}">Editar</button>` : ''}</span></div>`;
-  }).join('');
-  return `<div class="proc cert"><div class="t"><span>${esc(lst[0].credor)}</span></div><div class="clinhas">${linhas}</div></div>`;
+// Vencimentos: o que já venceu e o que vence nos próximos 60 dias, por faixa de urgência
+function agendaCertHtml(vig) {
+  const faixas = [['Vencidas', d => d < 0], [`Vencem em até ${AVISO_DIAS} dias`, d => d <= AVISO_DIAS], ['Vencem em até 30 dias', d => d <= 30], ['Vencem em até 60 dias', d => d <= 60]];
+  const grupos = faixas.map(([t]) => ({ t, l: [] }));
+  vig.slice().sort((a, b) => a.validade.localeCompare(b.validade) || a.credor.localeCompare(b.credor, 'pt-BR')).forEach(c => {
+    const d = diasAte(c.validade), i = faixas.findIndex(([, f]) => f(d)); if (i >= 0) grupos[i].l.push(c);
+  });
+  const MES3 = iso => MESES[Number(iso.slice(5, 7)) - 1].slice(0, 3);
+  const item = c => { const st = stCert(c); return `<button class="cag ${st}" data-cemp-ag="${esc(norm(c.credor))}">
+    <span class="cdata"><b>${iso2d(c.validade)}</b><small>${MES3(c.validade)}</small></span>
+    <span class="cinfo"><span>${esc(credorCadastrado(c.credor) || c.credor)}</span><small>${esc(nomeTipo(c))}</small></span>
+    <span class="cq ${st}">${quandoVence(c)}</span></button>`; };
+  const html = grupos.filter(g => g.l.length).map(g => `<section class="cfaixa"><h3>${g.t} <span class="muted">(${g.l.length})</span></h3><div class="card cagl">${g.l.map(item).join('')}</div></section>`).join('');
+  return html || '<div class="vazio">Nenhuma certidão vence nos próximos 60 dias.</div>';
 }
+const iso2d = iso => iso.slice(8, 10);
+const ROT_ST = { vencida: 'Vencida', vence: 'Vence logo', ok: 'Em dia' }, CLS_ST = { vencida: 'atrasada', vence: 'pendente', ok: 'chegou' };
+const fmtCnpj = s => s.length === 14 ? s.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : s.length === 11 ? s.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4') : s;
 function renderRevisao() {
   const box = $('cRev');
   if (!cFila.length) { box.innerHTML = ''; return; }
@@ -1367,7 +1488,7 @@ async function salvarMensal(outro) {
     credor: $('f_credor').value.trim().replace(/\s+/g, ' '), contrato: $('f_contrato').value.trim(), descricao: $('f_desc').value.trim(),
     valor: parseNum($('f_valor').value), dia: $('f_dia').value.trim() === '' ? null : Number($('f_dia').value), inicio: $('f_inicio').value.trim(), fim: $('f_fim').value.trim(),
   };
-  const erro = !d.credor ? 'Escolha o credor.' : d.dia != null && !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31, ou em branco.'
+  const erro = !d.credor ? 'Escolha o credor.' : valorInvalido($('f_valor').value) ? 'Valor não reconhecido. Escreva como 1.250,00.' : d.dia != null && !(d.dia >= 1 && d.dia <= 31 && Number.isInteger(d.dia)) ? 'O dia limite vai de 1 a 31, ou em branco.'
     : !mesOk(d.inicio) ? 'Informe o primeiro mês (aaaa-mm).' : d.fim && !mesOk(d.fim) ? 'Último mês no formato aaaa-mm, ou em branco.'
     : d.fim && d.fim < d.inicio ? 'O último mês não pode ser antes do primeiro.' : '';
   if (erro) { $('mErro').textContent = erro; return; }
@@ -1539,6 +1660,7 @@ function fecharMover() { mv = null; $('mover').classList.remove('on'); }
 async function confirmarMover() {
   if (!mv) return;
   const { id, passo } = mv;
+  if (editId === id && valorErrado()) { fecharMover(); barrarValorErrado(); return; }
   let obs = $('mvObs').value.trim();
   if (passo.motivo && !obs) { $('mvErro').textContent = 'Informe o motivo da devolução.'; return; }
   if (passo.data && !$('mvData').value) { $('mvErro').textContent = 'Informe a data do pagamento.'; return; }
@@ -1654,7 +1776,25 @@ function lerForm() {
 }
 function previaChecagem() {
   const pr = checar(lerForm());
-  $('edChecagem').innerHTML = pr.map(x => `<div class="aviso ${x.grave ? '' : 'am'}">${ic('alerta')}${esc(x.t)}</div>`).join('');
+  $('edChecagem').innerHTML = (valorErrado() ? `<div class="aviso">${ic('alerta')}Valor não reconhecido. Escreva como 1.250,00.</div>` : '') + pr.map(x => `<div class="aviso ${x.grave ? '' : 'am'}">${ic('alerta')}${esc(x.t)}</div>`).join('');
+}
+// Fechar pelo X, por fora ou com Esc: se algo foi digitado e não foi salvo, pergunta antes de descartar
+const CAMPOS_VALOR = CAMPOS_NUM.map(k => 'e_' + k);
+const valorErrado = () => CAMPOS_VALOR.find(i => valorInvalido($(i).value));
+function temDigitado() {
+  const c = editId && processos.get(editId);
+  return !!c && podeMexer(c) && (formMudou(c) || !!valorErrado());
+}
+const confirmarDescarte = () => confirmar('Descartar o que você digitou?', editNovo ? 'Este processo novo ainda não foi salvo e será descartado.' : 'As alterações deste processo não foram salvas.', 'Descartar', true);
+async function tentarFecharEditor() {
+  const id = editId;
+  if (temDigitado() && !await confirmarDescarte()) return;
+  if (id && editId === id) await fecharEditor(true);
+}
+// Valor que não dá para entender: avisa e leva ao campo, em vez de gravar em branco
+function barrarValorErrado() {
+  const i = valorErrado(); if (!i) return false;
+  toast('Confira o valor digitado. Exemplo: 1.250,00', 4000); $(i).focus(); return true;
 }
 async function fecharEditor(descartarNovo) {
   const id = editId, novo = editNovo;
@@ -1663,7 +1803,7 @@ async function fecharEditor(descartarNovo) {
   render();
 }
 async function salvarEditor() {
-  const id = editId; if (!id) return;
+  const id = editId; if (!id || barrarValorErrado()) return;
   const campos = { ...camposDoForm(), duvida: '', duvida_campos: [] };
   const c = processos.get(id);
   // Mesmo credor já cadastrado com outra grafia (acento, LTDA, espaços): salva com o nome cadastrado
@@ -1968,9 +2108,9 @@ $('bPdf').onclick = compartilharPDF;
 $('titulo').value = ls.get('titulo', 'Pagamento');
 $('titulo').oninput = e => ls.set('titulo', e.target.value);
 
-$('edX').onclick = () => fecharEditor(true);
+$('edX').onclick = tentarFecharEditor;
 $('sheet').addEventListener('click', e => {
-  if (e.target === $('sheet')) { fecharEditor(true); return; }
+  if (e.target === $('sheet')) { tentarFecharEditor(); return; }
   const m = e.target.closest('[data-mv]'); if (m) { abrirMover(m.dataset.mv, m.dataset.para); return; }
   const d = e.target.closest('[data-desf]'); if (d) { desfazer(d.dataset.desf); return; }
   const u = e.target.closest('[data-usar]'); if (u) { $('e_credor').value = u.dataset.usar; atualizarRotulos(); dicaCredor(); return; }
@@ -1979,10 +2119,15 @@ $('sheet').addEventListener('click', e => {
 $('edSalvar').onclick = salvarEditor;
 $('edExcluir').onclick = async () => { const id = editId, novo = editNovo; if (await excluir(id, !novo) !== false) { editNovo = false; fecharEditor(false); } };
 $('edReler').onclick = async () => {
-  const id = editId; await fecharEditor(false);
+  const id = editId;
+  if (temDigitado() && !await confirmarDescarte()) return;
+  if (editId !== id) return;
+  await fecharEditor(false);
   try { await atualizar(id, { leitura: 'lendo', leitura_erro: '' }); await pedirLeitura(id); } catch (e) { toast('Erro: ' + msgErro(e)); }
 };
-['e_valor', 'e_iss_valor', 'e_irrf_valor', 'e_valor_liquido'].forEach(i => $(i).oninput = previaChecagem);
+CAMPOS_VALOR.forEach(i => $(i).oninput = previaChecagem);
+// Ao sair do campo, mostra como o valor foi entendido ("1.250" vira "1.250,00")
+[...CAMPOS_VALOR, 'f_valor'].forEach(i => $(i).addEventListener('change', e => { const n = parseNum(e.target.value); if (n != null) e.target.value = fmtIn(n); }));
 $('e_credor').oninput = () => { atualizarRotulos(); dicaCredor(); renderEdMensal(); };
 $('e_referente').addEventListener('input', renderEdMensal);
 $('crBusca').oninput = renderCredores;
@@ -2057,16 +2202,19 @@ $('mDet').addEventListener('click', async e => {
 // Certidões
 $('bCertPdf').onclick = () => $('cArq').click();
 $('cArq').onchange = e => { const f = [...e.target.files]; e.target.value = ''; lerPdfsCertidoes(f); };
-$('bCertManual').onclick = novaCertidaoManual;
-$('cAnt').onclick = () => { cMes = somaMes(cMes, -1); cDia = null; renderCertidoes(); };
-$('cProx').onclick = () => { cMes = somaMes(cMes, 1); cDia = null; renderCertidoes(); };
-$('cHoje').onclick = () => { cMes = mesAtual(); cDia = null; renderCertidoes(); };
-$('cChips').addEventListener('click', e => { const b = e.target.closest('[data-cmodo]'); if (b) { cModo = b.dataset.cmodo; renderCertidoes(); } });
-$('cBusca').oninput = renderCertidoes;
+$('bCertManual').onclick = () => novaCertidaoManual();
+$('cBusca').oninput = () => { cLimite = 100; renderCertidoes(); };
+$('cVisoes').addEventListener('click', e => { const b = e.target.closest('[data-cvis]'); if (b) { cVisao = b.dataset.cvis; ls.set('cVisao', cVisao); renderCertidoes(); } });
 const redesenharRev = it => { const el = document.querySelector(`[data-ck="${it.k}"]`); if (el) el.outerHTML = cartaoRev(it); };
 $('tab-certidoes').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.cdia !== undefined) { cDia = b.dataset.cdia || null; renderCertidoes(); return; }
+  if (b.dataset.cfil !== undefined) { cFiltro = b.dataset.cfil && cFiltro !== b.dataset.cfil ? b.dataset.cfil : null; cVisao = 'empresas'; ls.set('cVisao', cVisao); cAberta = null; cLimite = 100; renderCertidoes(); return; }
+  if (b.dataset.cemp !== undefined) { cAberta = cAberta === b.dataset.cemp ? null : b.dataset.cemp; renderCertidoes(); return; }
+  if (b.dataset.cempAg !== undefined) { cVisao = 'empresas'; ls.set('cVisao', cVisao); cFiltro = null; $('cBusca').value = ''; cAberta = b.dataset.cempAg; renderCertidoes();
+    document.querySelector('.cdet')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
+  if (b.hasAttribute('data-cfechar')) { cAberta = null; renderCertidoes(); return; }
+  if (b.hasAttribute('data-cmais')) { cLimite += 100; renderCertidoes(); return; }
+  if (b.dataset.cnova) { novaCertidaoManual(b.dataset.cnova); return; }
   if (b.dataset.cver) { const c = certidoes.get(Number(b.dataset.cver)); if (c) verPdfCertidao(c.arquivo, c.pagina); return; }
   if (b.dataset.cedit) { editarCertidao(Number(b.dataset.cedit)); return; }
   if (b.dataset.cdel) { excluirCertidao(Number(b.dataset.cdel)); return; }
@@ -2105,7 +2253,7 @@ $('csLista').addEventListener('click', async e => {
   try {
     if (b.dataset.csren) {
       const novo = await pedir({ titulo: 'Renomear credor', rotulo: 'Nome correto', valor: c.nome, ok: 'Renomear',
-        texto: 'Os processos e mensalidades com este nome também são corrigidos. Se o nome já existir na lista, os dois viram um só.' });
+        texto: 'Os processos, mensalidades e certidões com este nome também são corrigidos. Se o nome já existir na lista, os dois viram um só.' });
       if (novo == null || !novo.trim() || novo.trim() === c.nome) return;
       await chamar('renomear_credor', { p_id: c.id, p_nome: novo.trim() });
       if (csAtual && norm(csAtual) === norm(c.nome)) csAtual = novo.trim();
@@ -2129,7 +2277,7 @@ $('crLista').addEventListener('click', async e => {
   try {
     if (b.dataset.crren) {
       const novo = await pedir({ titulo: 'Renomear credor', rotulo: 'Nome correto', valor: c.nome, ok: 'Renomear',
-        texto: 'Os processos e mensalidades com este nome também são corrigidos. Se o nome já existir na lista, os dois viram um só.' });
+        texto: 'Os processos, mensalidades e certidões com este nome também são corrigidos. Se o nome já existir na lista, os dois viram um só.' });
       if (novo == null || !novo.trim() || novo.trim() === c.nome) return;
       await chamar('renomear_credor', { p_id: c.id, p_nome: novo.trim() });
       await carregarTudo(); toast('Credor renomeado.');
@@ -2279,7 +2427,7 @@ document.addEventListener('keydown', e => {
     if ($('edFoto').classList.contains('zoom')) { $('edFoto').classList.remove('zoom'); return; }
     if (csAoEscolher) { fecharSeletorCredor(); return; }
     if (mv) { fecharMover(); return; }
-    if (editId) { fecharEditor(true); return; }
+    if (editId) { tentarFecharEditor(); return; }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && editId && !$('edSalvar').hidden) { e.preventDefault(); salvarEditor(); return; }
   if (e.key === '/' && usuario && !editId && !mv && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
@@ -2309,7 +2457,7 @@ window.addEventListener('drop', e => {
 let saiuEm = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { saiuEm = Date.now(); return; }
-  if (usuario && saiuEm && Date.now() - saiuEm > 120000) carregarTudo().catch(() => { });
+  if (usuario && saiuEm && Date.now() - saiuEm > 120000) recarregarTudo();
 });
 // dias parados e leituras travadas mudam com o tempo: redesenha a cada minuto
 setInterval(() => { if (usuario && !document.hidden) agendarRender(); }, 60000);

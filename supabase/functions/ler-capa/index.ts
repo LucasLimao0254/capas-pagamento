@@ -73,7 +73,7 @@ function base64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 }
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null);
 // "AAAA-MM-DD" válida (e não absurda) ou null
 function dataValida(v: unknown): string | null {
   const m = typeof v === "string" ? v.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
@@ -97,7 +97,7 @@ function mensagemErro(e: unknown): string {
 // ---------- Credores cadastrados: o mesmo credor sempre com o mesmo nome ----------
 // Mesma regra do app e do banco: sem acentos, minúsculas, sem LTDA/ME/EPP/EIRELI/S.A., só letras e números.
 const normNome = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-  .replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, "").replace(/[^a-z0-9]/g, "");
+  .replace(/\b(ltda|me|epp|eireli|s\/?a)\b/g, "").replace(/\bs(\. ?| )a\b(?=\.? *($|[^a-z0-9 .]))/g, "").replace(/[^a-z0-9]/g, "");
 function distancia(a: string, b: string): number {
   let ant = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -107,8 +107,7 @@ function distancia(a: string, b: string): number {
   }
   return ant[b.length];
 }
-// Nome cadastrado igual → usa ele. Quase igual (erro de leitura de 1 ou 2 letras) → usa o cadastrado.
-// Parecido, mas pode ser outra empresa → mantém o lido e avisa para conferir.
+// Nome cadastrado igual → usa ele. Parecido, mesmo por uma letra, pode ser outra empresa → mantém o lido e avisa para conferir.
 function padronizar(lido: string, lista: string[]): { nome: string; aviso?: string } {
   const n = normNome(lido);
   if (!n) return { nome: lido };
@@ -119,7 +118,6 @@ function padronizar(lido: string, lista: string[]): { nome: string; aviso?: stri
     const r = 1 - distancia(m, n) / Math.max(m.length, n.length);
     if (r > nota) { nota = r; melhor = c; }
   }
-  if (nota >= 0.9 && n.length >= 6) return { nome: melhor };
   if (nota >= 0.75) return { nome: lido, aviso: `Credor parecido com "${melhor}", já cadastrado: confira se é o mesmo.` };
   return { nome: lido };
 }
@@ -138,7 +136,7 @@ async function lerComClaude(foto: Uint8Array, mediaType: string, modelo: string,
         {
           type: "text",
           text: "Leia esta capa de processo de pagamento." + (credores.length
-            ? "\n\nCredores já cadastrados (se o credor da capa for um destes, escreva o nome exatamente como na lista; se for outro, transcreva como está na capa):\n" + credores.map((c) => "- " + c).join("\n")
+            ? "\n\nCredores já cadastrados (se o credor da capa for um destes, escreva o nome exatamente como na lista; se houver qualquer letra ou número diferente, transcreva como está na capa):\n" + credores.map((c) => "- " + c).join("\n")
             : ""),
         },
       ],
@@ -197,6 +195,7 @@ async function processar(id: string, modelo: string) {
     } else {
       const pad = padronizar(lido, credores);
       upd.credor = pad.nome; upd.empenho = String(d.empenho || "").trim();
+      if (normNome(lido) === "diarias") { upd.credor = "Diárias"; upd.diarias = true; }
       if (pad.aviso) {
         upd.duvida = [upd.duvida, pad.aviso].filter(Boolean).join(" ");
         if (!campos.includes("credor")) campos = [...campos, "credor"];

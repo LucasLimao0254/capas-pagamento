@@ -84,7 +84,7 @@ export function compor(itens) {
     return { title: ult.titulo, body: cortar(ult.corpo), url: ult.url || './', tag: ult.processo_id ? `setor-${ult.processo_id}` : ult.tipo };
   }
   const linhas = itens.map(i => i.corpo.split('\n')[0]);
-  return { title: `${itens.length} processos chegaram ao seu setor`, body: cortar(linhas.join('\n')), url: './', tag: `setor-${ult.id}` };
+  return { title: `${itens.length} processos chegaram ao seu setor`, body: cortar(linhas.join('\n')), url: './?filtro=comigo', tag: `setor-${ult.id}` };
 }
 
 // Envia o que estiver na fila. Marca como enviado antes de enviar (duas execuções ao mesmo tempo

@@ -1,4 +1,4 @@
--- Protocolo de Pagamento — banco compartilhado no Supabase.
+-- ProCont — banco compartilhado no Supabase.
 -- Como usar: painel do Supabase → SQL Editor → New query → cole este arquivo inteiro → Run.
 -- Pode rodar de novo sem perder dados: cria o que falta e atualiza bancos de versões anteriores.
 
@@ -170,10 +170,30 @@ update public.processos p set forma_envio = case when h.obs like 'Processo físi
   where h.processo_id = p.id and p.forma_envio is null and p.status in ('pagamento', 'pos_pagamento', 'concluido')
     and (h.obs like 'Processo físico%' or h.obs like 'Foto enviada%');
 
+-- CNPJ ou CPF com os dígitos verificadores certos
+create or replace function public.par_doc_ok(t text) returns boolean
+language plpgsql immutable as $$
+declare n int; s int; r int; i int; p int; v text := regexp_replace(coalesce(t, ''), '\D', '', 'g'); lim int;
+begin
+  n := length(v);
+  if n not in (11, 14) or v = repeat(left(v, 1), n) then return false; end if;
+  for lim in n - 2 .. n - 1 loop
+    s := 0; p := 2;
+    for i in reverse lim .. 1 loop
+      s := s + substr(v, i, 1)::int * p; p := case when n = 14 and p = 9 then 2 else p + 1 end;
+    end loop;
+    r := s % 11; r := case when r < 2 then 0 else 11 - r end;
+    if r <> substr(v, lim + 1, 1)::int then return false; end if;
+  end loop;
+  return true;
+end $$;
+
 -- ============ Regras automáticas ============
 create or replace function public.processos_antes() returns trigger
 language plpgsql as $$
-declare movendo boolean := coalesce(current_setting('app.movendo', true), '') = 'sim';
+declare
+  movendo boolean := coalesce(current_setting('app.movendo', true), '') = 'sim';
+  renomeando boolean := coalesce(current_setting('app.renomeando', true), '') = 'sim'; -- correção da grafia de um credor
 begin
   -- Servidor (leitura da foto) e SQL Editor: sem usuário, sem travas; mantêm os nomes de quem fez.
   if auth.uid() is null then
@@ -185,13 +205,38 @@ begin
        or new.iss_recolhido_em is distinct from old.iss_recolhido_em or new.irrf_recolhido_em is distinct from old.irrf_recolhido_em) then
     raise exception 'Use os botões de etapa para mover o processo.';
   end if;
+  -- Diárias: "DIÁRIAS", "diarias"… são a mesma coisa, e o campo diarias acompanha o credor
+  if tg_op = 'INSERT' or new.credor is distinct from old.credor or new.diarias is distinct from old.diarias then
+    if public.norm_credor(new.credor) = 'diarias' then new.credor := 'Diárias'; end if;
+    new.diarias := new.credor = 'Diárias';
+  end if;
+  -- Diária dispensa o parecer do Controle: por isso só o Compras define, enquanto o processo está com ele
+  if tg_op = 'UPDATE' and new.diarias is distinct from old.diarias and old.status not in ('montagem', 'correcao') then
+    raise exception 'Só o Compras define se o processo é de diárias, na Montagem ou na correção.';
+  end if;
+  if (tg_op = 'INSERT' or (new.valor, new.iss_valor, new.irrf_valor, new.valor_liquido) is distinct from (old.valor, old.iss_valor, old.irrf_valor, old.valor_liquido))
+     and least(new.valor, new.iss_valor, new.irrf_valor, new.valor_liquido) < 0 then
+    raise exception 'Os valores não podem ser negativos.';
+  end if;
+  -- Do pagamento em diante, o que foi conferido não muda. Exceção: o administrador, num processo importado, que não tem etapa para voltar
+  if tg_op = 'UPDATE' and not movendo and not renomeando and old.status in ('pagamento', 'pos_pagamento', 'concluido') then
+    if new.leitura = 'lendo' and old.leitura <> 'lendo' then raise exception 'A capa não pode ser lida de novo depois do envio para pagamento.'; end if;
+    if (new.credor, new.empenho, new.referente, new.valor, new.iss_valor, new.irrf_valor, new.valor_liquido)
+         is distinct from (old.credor, old.empenho, old.referente, old.valor, old.iss_valor, old.irrf_valor, old.valor_liquido)
+       and (not public.sou_admin() or exists (select 1 from public.status_historico h where h.processo_id = old.id and h.de is not null)) then
+      raise exception 'O processo já foi para pagamento. Para mudar credor, empenho, referente ou valores, devolva-o antes ao Controle Interno.';
+    end if;
+  end if;
   if tg_op = 'INSERT' then
     new.criado_por := auth.uid();
     new.criado_por_nome := public.nome_usuario();
     new.status_por_nome := public.nome_usuario();
     -- Pagamento e recolhimentos só pelos botões; a foto é ligada depois do envio (veja abaixo).
     new.status_em := now();
-    new.pago_em := null; new.iss_recolhido_em := null; new.irrf_recolhido_em := null; new.forma_envio := null;
+    -- (o administrador, ao importar um backup, mantém as datas de quem já estava pago)
+    if not (public.sou_admin() and new.status in ('pos_pagamento', 'concluido')) then new.pago_em := null; end if;
+    if new.pago_em is null then new.iss_recolhido_em := null; new.irrf_recolhido_em := null; end if;
+    if not (public.sou_admin() and new.status in ('pagamento', 'pos_pagamento', 'concluido')) then new.forma_envio := null; end if;
     new.foto_path := null; new.leitura_pedida_em := null;
     if not public.sou_admin() then new.criado_em := now(); end if; -- o administrador importa backups com a data original
   else
@@ -240,6 +285,9 @@ drop trigger if exists processos_depois on public.processos;
 create trigger processos_depois after insert or update on public.processos
   for each row execute function public.processos_depois();
 
+-- Processos de antes desta regra: o campo diarias passa a acompanhar o credor
+update public.processos set diarias = true where credor = 'Diárias' and not diarias and leitura = 'ok';
+
 -- ============ Movimentos (os botões de etapa do app) ============
 create or replace function public.transicao_ok(de text, para text) returns boolean
 language sql immutable as $$
@@ -266,9 +314,20 @@ begin
   if not pode_mexer(atual) then raise exception 'Este processo não está com o seu setor.'; end if;
   if p_para = 'correcao' and coalesce(trim(p_obs), '') = '' then raise exception 'Informe o motivo da devolução.'; end if;
   if p_para = 'pos_pagamento' and p_pago_em is null then raise exception 'Informe a data do pagamento.'; end if;
+  if p_para = 'pos_pagamento' and not p_pago_em between date '2000-01-01' and (now() at time zone 'America/Fortaleza')::date then raise exception 'Confira a data do pagamento: ela não pode ser futura.'; end if;
   if (select leitura from processos where id = p_id) <> 'ok' then raise exception 'Termine a leitura/correção da capa antes de encaminhar.'; end if;
   if atual in ('montagem', 'correcao') and (select data_recebimento from processos where id = p_id) is null then
     raise exception 'Preencha a data de recebimento antes de encaminhar.';
+  end if;
+  if atual in ('montagem', 'correcao') and (select not data_recebimento between date '2000-01-01' and (now() at time zone 'America/Fortaleza')::date from processos where id = p_id) then
+    raise exception 'Confira a data de recebimento: ela não pode ser futura.';
+  end if;
+  if p_para = 'pos_pagamento' and p_pago_em < (select data_recebimento from processos where id = p_id) then
+    raise exception 'Confira a data do pagamento: ela é anterior à data de recebimento do processo.';
+  end if;
+  if (atual in ('montagem', 'correcao') or p_para = 'pagamento') and exists (select 1 from processos where id = p_id
+       and (btrim(credor) = '' or coalesce(valor, valor_liquido, 0) <= 0)) then
+    raise exception 'Preencha o credor e o valor antes de encaminhar.';
   end if;
   perform set_config('app.movendo', 'sim', true);
   perform set_config('app.obs', coalesce(trim(p_obs), ''), true);
@@ -285,19 +344,27 @@ end $$;
 -- Desfaz o último passo (para corrigir um clique errado). Só quem fez o passo (setor) ou o administrador.
 create or replace function public.desfazer_movimento(p_id uuid) returns public.processos
 language plpgsql security definer set search_path = public as $$
-declare atual text; ult status_historico; r processos;
+declare atual text; h record; volta text[] := '{}'; ultimo text; anterior text; r processos;
 begin
   if auth.uid() is null then raise exception 'Faça login.'; end if;
   select status into atual from processos where id = p_id for update;
-  select * into ult from status_historico where processo_id = p_id order by id desc limit 1;
-  -- Só desfaz um passo normal (não desfaz um "desfazer", que refaria o passo sem as checagens).
-  if ult.id is null or ult.de is null or ult.para <> atual or not transicao_ok(ult.de, ult.para) then
-    raise exception 'Não há passo para desfazer.';
+  -- Cada passo empilha a etapa de onde saiu; cada devolução desempilha. Assim dá para voltar mais de uma etapa,
+  -- sempre para trás (nunca refaz um passo, que pularia as checagens).
+  for h in select de, para, obs from status_historico where processo_id = p_id order by id loop
+    if h.de is null then volta := '{}';
+    elsif h.obs = 'Desfeito: volta para a etapa anterior' then volta := trim_array(volta, least(1, cardinality(volta)));
+    else volta := volta || h.de; end if;
+    ultimo := h.para;
+  end loop;
+  anterior := volta[cardinality(volta)];
+  if anterior is null or ultimo is distinct from atual then raise exception 'Não há etapa anterior registrada para este processo.'; end if;
+  if not pode_mexer(anterior) then raise exception 'Só o setor que fez o passo pode desfazê-lo.'; end if;
+  if atual = 'pos_pagamento' and exists (select 1 from processos where id = p_id and (iss_recolhido_em is not null or irrf_recolhido_em is not null)) then
+    raise exception 'O imposto deste processo está marcado como recolhido. Desmarque o recolhimento antes de desfazer o pagamento.';
   end if;
-  if not pode_mexer(ult.de) then raise exception 'Só o setor que fez o passo pode desfazê-lo.'; end if;
   perform set_config('app.movendo', 'sim', true);
   perform set_config('app.obs', 'Desfeito: volta para a etapa anterior', true);
-  update processos set status = ult.de,
+  update processos set status = anterior,
     pago_em = case when atual = 'pos_pagamento' then null else pago_em end,
     forma_envio = case when atual = 'pagamento' then null else forma_envio end
     where id = p_id returning * into r;
@@ -312,9 +379,14 @@ language plpgsql security definer set search_path = public as $$
 declare r processos;
 begin
   if auth.uid() is null then raise exception 'Faça login.'; end if;
-  if not (sou_admin() or meu_setor() = 'controle') then raise exception 'Só o Controle Interno marca recolhimentos.'; end if;
+  -- "is distinct from": com "=", quem não tem setor (nulo) passava pela trava
+  if not sou_admin() and meu_setor() is distinct from 'controle' then raise exception 'Só o Controle Interno marca recolhimentos.'; end if;
   if p_imposto not in ('iss', 'irrf') then raise exception 'Imposto inválido.'; end if;
-  if (select pago_em from processos where id = p_id) is null then raise exception 'O processo ainda não foi pago.'; end if;
+  select * into r from processos where id = p_id for update;
+  if r.pago_em is null then raise exception 'O processo ainda não foi pago.'; end if;
+  if p_data is not null and coalesce(case when p_imposto = 'iss' then r.iss_valor else r.irrf_valor end, 0) <= 0 then raise exception 'Este processo não tem % retido.', upper(p_imposto); end if;
+  if p_data < r.pago_em then raise exception 'Confira a data do recolhimento: ela é anterior ao pagamento.'; end if;
+  if p_data is not null and not p_data between date '2000-01-01' and (now() at time zone 'America/Fortaleza')::date then raise exception 'Confira a data do recolhimento: ela não pode ser futura.'; end if;
   perform set_config('app.movendo', 'sim', true);
   if p_imposto = 'iss' then update processos set iss_recolhido_em = p_data where id = p_id returning * into r;
   else update processos set irrf_recolhido_em = p_data where id = p_id returning * into r; end if;
@@ -381,11 +453,14 @@ do $$ begin alter publication supabase_realtime add table public.perfis; excepti
 create or replace function public.norm_credor(t text) returns text
 language sql immutable as $$
   -- sem acentos, minúsculas, sem LTDA/ME/EPP/EIRELI/S.A., só letras e números (igual ao app)
+  -- "S.A.", "S. A." e "S A" só contam no fim do nome: em "Maria S. A. Costa" são iniciais
   select regexp_replace(
-           regexp_replace(lower(translate(coalesce(t, ''),
-             'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ',
-             'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy')),
-             '\m(ltda|me|epp|eireli|s/?a)\M', '', 'g'),
+           regexp_replace(
+             regexp_replace(lower(translate(coalesce(t, ''),
+               'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝáàâãäéèêëíìîïóòôõöúùûüçñýÿ',
+               'AAAAAEEEEIIIIOOOOOUUUUCNYaaaaaeeeeiiiiooooouuuucnyy')),
+               '\m(ltda|me|epp|eireli|s/?a)\M', '', 'g'),
+             '\ms(\. ?| )a\M(?=\.? *($|[^a-z0-9 .]))', '', 'g'),
            '[^a-z0-9]', '', 'g')
 $$;
 
@@ -396,6 +471,22 @@ create table if not exists public.credores (
   criado_em timestamptz not null default now()
 );
 create unique index if not exists credores_nome_norm_idx on public.credores (nome_norm);
+-- A regra do nome mudou ("S.A." = "S/A"): refaz o que foi guardado com a regra anterior e junta os repetidos
+do $$ declare c record; fica public.credores; t text; begin
+  if to_regclass('public.certidoes_credor_idx') is not null then execute 'reindex index public.certidoes_credor_idx'; end if;
+  perform set_config('app.renomeando', 'sim', true);
+  for c in select * from public.credores where nome_norm <> public.norm_credor(nome) order by id loop
+    select * into fica from public.credores where nome_norm = public.norm_credor(c.nome) and id <> c.id;
+    if fica.id is null then update public.credores set nome_norm = public.norm_credor(c.nome) where id = c.id;
+    else
+      delete from public.credores where id = c.id;
+      foreach t in array array['processos', 'mensais', 'certidoes'] loop
+        if to_regclass('public.' || t) is not null then execute format('update public.%I set credor = $1 where credor = $2', t) using fica.nome, c.nome; end if;
+      end loop;
+    end if;
+  end loop;
+  perform set_config('app.renomeando', '', true);
+end $$;
 
 -- Primeira vez: cadastra os credores que já existem nos processos (a grafia mais usada de cada um)
 insert into public.credores (nome, nome_norm)
@@ -414,7 +505,7 @@ create or replace function public.credor_novo() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare n text := btrim(regexp_replace(coalesce(new.credor, ''), '\s+', ' ', 'g'));
 begin
-  if new.leitura = 'ok' and n not in ('', 'Diárias') and public.norm_credor(n) <> ''
+  if new.leitura = 'ok' and public.norm_credor(n) not in ('', 'diarias')
      and (tg_op = 'INSERT' or new.credor is distinct from old.credor or old.leitura <> 'ok') then
     insert into credores (nome, nome_norm) values (n, public.norm_credor(n)) on conflict (nome_norm) do nothing;
   end if;
@@ -430,7 +521,7 @@ language plpgsql security definer set search_path = public as $$
 declare velho credores; alvo bigint; n text := btrim(regexp_replace(coalesce(p_nome, ''), '\s+', ' ', 'g'));
 begin
   if auth.uid() is null or not sou_admin() then raise exception 'Só o administrador altera a lista de credores.'; end if;
-  if norm_credor(n) = '' or n = 'Diárias' then raise exception 'Informe um nome válido.'; end if;
+  if norm_credor(n) in ('', 'diarias') then raise exception 'Informe um nome válido.'; end if;
   select * into velho from credores where id = p_id for update;
   if velho.id is null then raise exception 'Credor não encontrado.'; end if;
   select id into alvo from credores where nome_norm = norm_credor(n) and id <> p_id;
@@ -440,7 +531,9 @@ begin
   else
     update credores set nome = n, nome_norm = norm_credor(n) where id = p_id;
   end if;
+  perform set_config('app.renomeando', 'sim', true); -- só a grafia: vale em qualquer etapa e não invalida o parecer
   update processos set credor = n where credor <> 'Diárias' and norm_credor(credor) = velho.nome_norm and credor <> n;
+  perform set_config('app.renomeando', '', true);
   update mensais set credor = n where norm_credor(credor) = velho.nome_norm and credor <> n;
   update certidoes set credor = n where norm_credor(credor) = velho.nome_norm and credor <> n;
 end $$;
@@ -450,8 +543,8 @@ create or replace function public.criar_credor(p_nome text) returns public.credo
 language plpgsql security definer set search_path = public as $$
 declare n text := btrim(regexp_replace(coalesce(p_nome, ''), '\s+', ' ', 'g')); c credores;
 begin
-  if auth.uid() is null or not (sou_admin() or meu_setor() = 'compras') then raise exception 'Só o Compras e o administrador cadastram credores.'; end if;
-  if norm_credor(n) = '' or n = 'Diárias' then raise exception 'Informe um nome válido.'; end if;
+  if auth.uid() is null or (not sou_admin() and meu_setor() is distinct from 'compras') then raise exception 'Só o Compras e o administrador cadastram credores.'; end if;
+  if norm_credor(n) in ('', 'diarias') then raise exception 'Informe um nome válido.'; end if;
   select * into c from credores where nome_norm = norm_credor(n);
   if c.id is not null then return c; end if;
   insert into credores (nome, nome_norm) values (n, norm_credor(n)) returning * into c;
@@ -532,6 +625,7 @@ begin
   new.inicio := date_trunc('month', new.inicio)::date;
   new.fim := date_trunc('month', new.fim)::date;
   if new.fim < new.inicio then raise exception 'O último mês não pode ser antes do primeiro.'; end if;
+  if new.valor < 0 then raise exception 'O valor não pode ser negativo.'; end if;
   if tg_op = 'INSERT' then
     new.criado_em := now(); new.criado_por_nome := nome_usuario();
   else
@@ -587,30 +681,6 @@ create trigger mensais_credor_trocado after update of credor on public.mensais f
   when (public.norm_credor(old.credor) is distinct from public.norm_credor(new.credor))
   execute function public.mensais_credor_trocado();
 revoke execute on function public.mensais_credor_trocado() from public, anon, authenticated;
-
--- Processos marcados "não é mensal" ao lançar: a pergunta não volta para ninguém
-create table if not exists public.nao_mensais (
-  processo_id uuid primary key references public.processos(id) on delete cascade,
-  por_nome    text,
-  em          timestamptz not null default now()
-);
-create or replace function public.nao_mensais_antes() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin new.por_nome := nome_usuario(); new.em := now(); return new; end $$;
-drop trigger if exists nao_mensais_antes on public.nao_mensais;
-create trigger nao_mensais_antes before insert or update on public.nao_mensais for each row execute function public.nao_mensais_antes();
-revoke execute on function public.nao_mensais_antes() from public, anon, authenticated;
-revoke all on public.nao_mensais from anon;
-grant select, insert, update, delete on public.nao_mensais to authenticated;
-do $$ begin
-  grant all on public.nao_mensais to service_role;
-exception when undefined_object then null; end $$;
-alter table public.nao_mensais enable row level security;
-drop policy if exists "logados leem" on public.nao_mensais;
-drop policy if exists "compras altera" on public.nao_mensais;
-create policy "logados leem" on public.nao_mensais for select to authenticated using (true);
-create policy "compras altera" on public.nao_mensais for all to authenticated using (public.pode_mensais()) with check (public.pode_mensais());
-do $$ begin alter publication supabase_realtime add table public.nao_mensais; exception when duplicate_object then null; end $$;
 
 -- ============ Fotos das capas (privadas, só para logados) ============
 insert into storage.buckets (id, name, public) values ('capas', 'capas', false)
@@ -677,6 +747,12 @@ begin
   new.descricao := btrim(coalesce(new.descricao, ''));
   if norm_credor(new.credor) = '' then raise exception 'Informe o credor.'; end if;
   if new.validade < date '2000-01-01' or new.validade > date '2100-01-01' then raise exception 'Validade inválida.'; end if;
+  if (tg_op = 'INSERT' or new.emissao is distinct from old.emissao) and new.emissao > (now() at time zone 'America/Fortaleza')::date then raise exception 'Confira a data de emissão: ela não pode ser futura.'; end if;
+  if (tg_op = 'INSERT' or new.cnpj is distinct from old.cnpj) and new.cnpj <> '' and not par_doc_ok(new.cnpj) then raise exception 'O CNPJ ou CPF da certidão não é válido.'; end if;
+  if tg_op = 'INSERT' and exists (select 1 from certidoes c where norm_credor(c.credor) = norm_credor(new.credor) and c.cnpj = new.cnpj and c.tipo = new.tipo
+       and lower(c.descricao) = lower(new.descricao) and c.validade = new.validade and c.emissao is not distinct from new.emissao) then
+    raise exception using errcode = 'PD002', message = 'Esta certidão já está cadastrada.';
+  end if;
   if tg_op = 'INSERT' then
     new.criado_em := now(); new.criado_por_nome := nome_usuario();
   else
@@ -726,14 +802,16 @@ create policy "certidoes: setores excluem" on storage.objects for delete to auth
 -- Fila (notificacoes) → função notify (Edge Function, a cada minuto pelo agendamento de
 -- supabase/notificacoes.sql) → serviço de push da Apple/Google → aparelho.
 -- Tipos de aviso: 'setor' (processo chegou ao meu setor), 'mensal' (resumo das mensalidades
--- atrasadas, dias úteis às 8h; só Compras e administrador) e 'teste'.
+-- atrasadas, dias úteis às 8h; só Compras e administrador), 'certidao' (certidões vencendo, dias úteis
+-- às 8h; quem tem setor e o administrador) e 'teste'.
+-- url: o que o app abre ao tocar no aviso (./?processo=<id> ou ./?aba=<aba>).
 -- O app só usa as funções push_*; as tabelas não são acessíveis pela API.
 create table if not exists public.push_inscricoes (
   endpoint     text primary key check (endpoint ~ '^https://' and length(endpoint) <= 2000),
   usuario      uuid not null references public.perfis(id) on delete cascade,
   p256dh       text not null check (length(p256dh) between 20 and 200),
   auth         text not null check (length(auth) between 8 and 100),
-  avisos       text[] not null default '{}' check (avisos <@ array['setor', 'mensal']),
+  avisos       text[] not null default '{}' check (avisos <@ array['setor', 'mensal', 'certidao']),
   atualizado_em timestamptz not null default now()
 );
 create index if not exists push_inscricoes_usuario_idx on public.push_inscricoes (usuario);
@@ -741,7 +819,7 @@ create index if not exists push_inscricoes_usuario_idx on public.push_inscricoes
 create table if not exists public.notificacoes (
   id          bigint generated always as identity primary key,
   usuario     uuid not null references public.perfis(id) on delete cascade,
-  tipo        text not null check (tipo in ('setor', 'mensal', 'teste')),
+  tipo        text not null check (tipo in ('setor', 'mensal', 'certidao', 'teste')),
   processo_id uuid references public.processos(id) on delete cascade,
   titulo      text not null,
   corpo       text not null default '',
@@ -750,6 +828,11 @@ create table if not exists public.notificacoes (
   enviado_em  timestamptz
 );
 create index if not exists notificacoes_pendentes_idx on public.notificacoes (id) where enviado_em is null;
+-- Bancos de antes do aviso de certidões
+alter table public.push_inscricoes drop constraint if exists push_inscricoes_avisos_check;
+alter table public.push_inscricoes add constraint push_inscricoes_avisos_check check (avisos <@ array['setor', 'mensal', 'certidao']);
+alter table public.notificacoes drop constraint if exists notificacoes_tipo_check;
+alter table public.notificacoes add constraint notificacoes_tipo_check check (tipo in ('setor', 'mensal', 'certidao', 'teste'));
 
 alter table public.push_inscricoes enable row level security;
 alter table public.notificacoes enable row level security;
@@ -777,11 +860,11 @@ $$;
 -- Liga este aparelho à pessoa conectada (ou atualiza o que ela quer receber).
 create or replace function public.push_inscrever(p_endpoint text, p_p256dh text, p_auth text, p_avisos text[])
 returns void language plpgsql security definer set search_path = public as $$
-declare pode_mensal boolean := public.sou_admin() or public.meu_setor() = 'compras';
+declare pode_mensal boolean := public.pode_mensais(); pode_certidao boolean := public.pode_certidoes();
 begin
   if auth.uid() is null then raise exception 'Faça login.' using errcode = '42501'; end if;
   p_avisos := array(select distinct a from unnest(coalesce(p_avisos, '{}')) a
-                    where a = 'setor' or (pode_mensal and a = 'mensal') order by a);
+                    where a = 'setor' or (pode_mensal and a = 'mensal') or (pode_certidao and a = 'certidao') order by a);
   insert into push_inscricoes (endpoint, usuario, p256dh, auth, avisos)
   values (p_endpoint, auth.uid(), p_p256dh, p_auth, p_avisos)
   on conflict (endpoint) do update
@@ -804,7 +887,7 @@ begin
     return false;
   end if;
   insert into notificacoes (usuario, tipo, titulo, corpo)
-  values (auth.uid(), 'teste', 'Notificações ativadas', 'Este aparelho vai receber os avisos do Protocolo de Pagamento.');
+  values (auth.uid(), 'teste', 'Notificações ativadas', 'Este aparelho vai receber os avisos do ProCont.');
   return true;
 end $$;
 
@@ -831,8 +914,8 @@ begin
   corpo := public.linha_aviso(p)
     || case when new.para = 'correcao' and coalesce(btrim(new.obs), '') <> '' then E'\nMotivo: ' || left(btrim(new.obs), 200) else '' end
     || coalesce(E'\nPor ' || nullif(new.por_nome, ''), '');
-  insert into notificacoes (usuario, tipo, processo_id, titulo, corpo)
-  select pf.id, 'setor', p.id, titulo, corpo
+  insert into notificacoes (usuario, tipo, processo_id, titulo, corpo, url)
+  select pf.id, 'setor', p.id, titulo, corpo, './?processo=' || p.id
   from perfis pf
   where pf.setor = destino and pf.id is distinct from new.por and public.quer_aviso(pf.id, 'setor');
   return null;
@@ -903,18 +986,33 @@ begin
   end loop;
 end $$;
 
--- Resumo dos dias úteis (agendado em supabase/notificacoes.sql), para o Compras e o administrador.
+-- Certidões atuais (a de validade mais longe de cada credor e tipo, como no app) que pedem aviso hoje. O resumo só
+-- roda em dia útil: a de segunda cobre o fim de semana que passou e a de sexta, o que vem. Cada certidão avisa duas
+-- vezes: quando faltam 7 dias e no dia em que vence.
+create or replace function public.certidoes_vencendo(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
+returns setof public.certidoes language sql stable security definer set search_path = public as $$
+  select * from (
+    select distinct on (norm_credor(credor), tipo, case when tipo = 'outra' then norm_credor(descricao) else '' end) *
+    from certidoes
+    order by norm_credor(credor), tipo, case when tipo = 'outra' then norm_credor(descricao) else '' end, validade desc, id desc) atual
+  where validade between p_dia and p_dia + case when extract(isodow from p_dia) = 5 then 2 else 0 end
+     or validade between p_dia + 7 - case when extract(isodow from p_dia) = 1 then 2 else 0 end and p_dia + 7
+  order by validade, credor
+$$;
+
+-- Resumo dos dias úteis (agendado em supabase/notificacoes.sql): mensalidades atrasadas, para o Compras e o administrador;
+-- certidões vencendo, para quem tem setor e o administrador.
 -- Também apaga avisos com mais de 30 dias.
 create or replace function public.fila_resumo_diario(p_dia date default (now() at time zone 'America/Sao_Paulo')::date)
 returns integer language plpgsql security definer set search_path = public as $$
-declare n integer;
+declare n integer; n2 integer;
 begin
   delete from notificacoes where criado_em < now() - interval '30 days';
   with a as (select * from public.mensais_atrasadas(p_dia)),
        t as (select count(*) as n, string_agg(a.credor || case when a.contrato <> '' then ' (' || a.contrato || ')' else '' end,
                                                ' · ' order by a.credor) as lista from a)
-  insert into notificacoes (usuario, tipo, titulo, corpo)
-  select pf.id, 'mensal',
+  insert into notificacoes (usuario, tipo, url, titulo, corpo)
+  select pf.id, 'mensal', './?aba=mensais',
     case when t.n = 1 then '1 mensalidade atrasada' else t.n || ' mensalidades atrasadas' end,
     left(t.lista, 500)
   from perfis pf cross join t
@@ -922,14 +1020,427 @@ begin
     and not exists (select 1 from notificacoes x where x.usuario = pf.id and x.tipo = 'mensal'
                     and x.criado_em > now() - interval '20 hours');
   get diagnostics n = row_count;
-  return n;
+  with c as (select * from public.certidoes_vencendo(p_dia)),
+       t as (select count(*) as n, string_agg(to_char(c.validade, 'DD/MM') || ' · ' || case c.tipo when 'federal' then 'Federal' when 'fgts' then 'FGTS'
+                 when 'trabalhista' then 'Trabalhista' when 'estadual' then 'Estadual' when 'estadual_da' then 'Estadual (dívida ativa)'
+                 when 'municipal' then 'Municipal' when 'municipal_da' then 'Municipal (dívida ativa)' else coalesce(nullif(c.descricao, ''), 'Outra') end
+               || ' · ' || c.credor, E'\n' order by c.validade, c.credor) as lista from c)
+  insert into notificacoes (usuario, tipo, url, titulo, corpo)
+  select pf.id, 'certidao', './?aba=certidoes',
+    case when t.n = 1 then '1 certidão para renovar' else t.n || ' certidões para renovar' end,
+    left(t.lista, 500)
+  from perfis pf cross join t
+  where t.n > 0 and (pf.admin or pf.setor is not null) and public.quer_aviso(pf.id, 'certidao')
+    and not exists (select 1 from notificacoes x where x.usuario = pf.id and x.tipo = 'certidao'
+                    and x.criado_em > now() - interval '20 hours');
+  get diagnostics n2 = row_count;
+  return n + n2;
 end $$;
 
 revoke execute on function
   public.quer_aviso(uuid, text), public.linha_aviso(public.processos), public.avisar_setor(),
-  public.mensais_atrasadas(date), public.fila_resumo_diario(date),
+  public.mensais_atrasadas(date), public.certidoes_vencendo(date), public.fila_resumo_diario(date),
   public.push_inscrever(text, text, text, text[]), public.push_cancelar(text), public.push_teste()
   from public, anon, authenticated;
 grant execute on function
   public.push_inscrever(text, text, text, text[]), public.push_cancelar(text), public.push_teste()
   to authenticated;
+
+-- ============ Acesso: quem controla as pessoas ============
+-- Só o dono (uma única conta) muda setor, administrador e divisões de alguém. Nem outro administrador pode.
+-- O dono só é trocado pelo SQL Editor. divisoes = o que a pessoa pode abrir; conta nova nasce sem nenhuma (não vê nada).
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'perfis' and column_name = 'divisoes') then
+    alter table public.perfis add column divisoes text[] not null default '{}';
+    update public.perfis set divisoes = '{pagamento}'; -- quem já usava o app continua com o que tinha
+  end if;
+end $$;
+alter table public.perfis drop constraint if exists perfis_divisoes_check;
+alter table public.perfis add constraint perfis_divisoes_check check (divisoes <@ array['pagamento', 'contabilidade', 'tombamento']);
+alter table public.perfis add column if not exists dono boolean not null default false;
+create unique index if not exists perfis_um_dono on public.perfis (dono) where dono;
+-- Dentro do Tombamento: administrador do patrimônio, ou usuário comum das secretarias listadas (ids de tomb_unidades)
+alter table public.perfis add column if not exists tomb_adm boolean not null default false;
+alter table public.perfis add column if not exists tomb_uns text[] not null default '{}';
+-- Papel na divisão Contratos (regras em contratos.sql). Fica aqui para este arquivo poder rodar sozinho sem tirar a permissão do dono
+alter table public.perfis add column if not exists cont_papel text;
+-- Dono: o administrador da conta mais antiga (quem criou o projeto), se ainda não houver
+update public.perfis set dono = true
+  where id = (select p.id from public.perfis p join auth.users u on u.id = p.id where p.admin order by u.created_at limit 1)
+    and not exists (select 1 from public.perfis where dono);
+
+create or replace function public.sou_dono() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select dono from perfis where id = auth.uid()), false)
+$$;
+-- A pessoa pode abrir esta divisão (o administrador abre todas)
+create or replace function public.pode_ver(p_divisao text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select admin or dono or p_divisao = any (divisoes) from perfis where id = auth.uid()), false)
+$$;
+-- O setor só vale para quem tem a divisão Pagamento: sem ela, a pessoa não move, não lança e não altera nada
+create or replace function public.meu_setor() returns text
+language sql stable security definer set search_path = public as $$
+  select setor from perfis where id = auth.uid() and (admin or 'pagamento' = any (divisoes))
+$$;
+create or replace function public.perfis_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then return new; end if; -- SQL Editor / servidor
+  if new.dono is distinct from old.dono or new.email is distinct from old.email or new.id is distinct from old.id or new.criado_em is distinct from old.criado_em then
+    raise exception 'Este dado não pode ser mudado pelo app.';
+  end if;
+  if (new.setor is distinct from old.setor or new.admin is distinct from old.admin or new.divisoes is distinct from old.divisoes
+      or new.tomb_adm is distinct from old.tomb_adm or new.tomb_uns is distinct from old.tomb_uns or new.cont_papel is distinct from old.cont_papel)
+     and not public.sou_dono() then
+    raise exception 'Só o dono do app muda setores e acessos.';
+  end if;
+  if new.nome is distinct from old.nome and old.id <> auth.uid() and not public.sou_dono() then
+    raise exception 'Cada pessoa muda só o próprio nome.';
+  end if;
+  if old.dono and not new.admin then raise exception 'O dono do app é sempre administrador.'; end if;
+  return new;
+end $$;
+
+-- Cada um lê só o próprio perfil; o dono lê e altera todos
+drop policy if exists "logados leem" on public.perfis;
+drop policy if exists "proprio ou dono le" on public.perfis;
+drop policy if exists "proprio ou admin altera" on public.perfis;
+drop policy if exists "proprio ou dono altera" on public.perfis;
+create policy "proprio ou dono le" on public.perfis for select to authenticated using (id = (select auth.uid()) or (select public.sou_dono()));
+create policy "proprio ou dono altera" on public.perfis for update to authenticated
+  using (id = (select auth.uid()) or (select public.sou_dono())) with check (id = (select auth.uid()) or (select public.sou_dono()));
+
+-- Tudo o que existe hoje é da divisão Pagamento: só lê quem tem essa divisão
+do $$ declare t text; begin
+  foreach t in array array['processos', 'status_historico', 'credores', 'mensais', 'mensais_meses', 'certidoes'] loop
+    execute format('drop policy if exists "logados leem" on public.%I', t);
+    execute format('drop policy if exists "divisao pagamento le" on public.%I', t);
+    execute format('create policy "divisao pagamento le" on public.%I for select to authenticated using ((select public.pode_ver(''pagamento'')))', t);
+  end loop;
+end $$;
+drop policy if exists "capas: logados leem" on storage.objects;
+drop policy if exists "capas: divisao pagamento le" on storage.objects;
+create policy "capas: divisao pagamento le" on storage.objects for select to authenticated using (bucket_id = 'capas' and (select public.pode_ver('pagamento')));
+drop policy if exists "certidoes: logados leem" on storage.objects;
+drop policy if exists "certidoes: divisao pagamento le" on storage.objects;
+create policy "certidoes: divisao pagamento le" on storage.objects for select to authenticated using (bucket_id = 'certidoes' and (select public.pode_ver('pagamento')));
+
+-- Tabela sem uso (veja limpeza.sql): onde ainda existe, fica fechada para o app
+do $$ begin
+  if to_regclass('public.nao_mensais') is not null then
+    revoke all on public.nao_mensais from anon, authenticated;
+    drop policy if exists "logados leem" on public.nao_mensais;
+    drop policy if exists "compras altera" on public.nao_mensais;
+    drop policy if exists "divisao pagamento le" on public.nao_mensais;
+  end if;
+end $$;
+
+-- Avisos no celular também respeitam a divisão
+create or replace function public.quer_aviso(p_usuario uuid, p_tipo text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from push_inscricoes i join perfis p on p.id = i.usuario
+                 where i.usuario = p_usuario and p_tipo = any (i.avisos) and (p.admin or 'pagamento' = any (p.divisoes)))
+$$;
+
+-- Permissões mínimas: o Supabase dá todas por padrão; aqui fica só o que o app usa (tabela nova nasce fechada)
+alter default privileges in schema public revoke all on tables from anon, authenticated;
+alter default privileges in schema public revoke execute on functions from anon;
+revoke all on public.perfis, public.processos, public.status_historico, public.credores, public.mensais, public.mensais_meses, public.certidoes from anon, authenticated;
+grant select on public.perfis, public.status_historico, public.credores to authenticated;
+grant update (nome, setor, admin, divisoes, tomb_adm, tomb_uns, cont_papel) on public.perfis to authenticated;
+grant select, insert, update, delete on public.processos, public.mensais, public.mensais_meses, public.certidoes to authenticated;
+revoke execute on function public.novo_perfil(), public.perfis_antes(), public.processos_antes(), public.processos_depois(), public.credor_novo(),
+  public.mensais_antes(), public.mensais_meses_antes() from public, anon, authenticated;
+revoke execute on function public.sou_dono(), public.pode_ver(text), public.meu_setor(), public.sou_admin(), public.nome_usuario(), public.pode_apagar_foto(text) from public, anon;
+grant execute on function public.sou_dono(), public.pode_ver(text), public.meu_setor(), public.sou_admin(), public.nome_usuario(), public.pode_apagar_foto(text) to authenticated;
+
+-- ============ Divisão Tombamento: bens da prefeitura ============
+-- Os campos do bem ficam em d (jsonb), com os nomes usados em tombamento.js. O app só lê as tabelas de bens: cadastrar e
+-- alterar passam por tomb_criar e tomb_altera, que dão o número, conferem a permissão e assinam o histórico.
+-- Nada é excluído: erro de registro vira baixa, e o número nunca volta a ser usado.
+create table if not exists public.tomb_config (
+  chave text primary key check (chave in ('geral', 'classes', 'numeracao')),  -- órgão · vida útil do município · último número
+  d jsonb not null default '{}'
+);
+create table if not exists public.tomb_unidades (
+  id text primary key check (id ~ '^[A-Za-z0-9-]{1,64}$'),
+  d jsonb not null check (jsonb_typeof(d) = 'object' and btrim(coalesce(d->>'nome', '')) <> '')
+);
+create table if not exists public.tomb_bens (
+  num integer primary key check (num > 0),
+  un text not null default '',   -- cópias de d, para as regras de acesso
+  lanc uuid,                     -- usuário comum que lançou (nulo = lançado pelo administrador)
+  d jsonb not null,
+  alterado_em timestamptz not null default now()
+);
+create index if not exists tomb_bens_un_idx on public.tomb_bens (un);
+create index if not exists tomb_bens_lanc_idx on public.tomb_bens (lanc) where lanc is not null;
+create table if not exists public.tomb_invs (
+  id text primary key check (id ~ '^[A-Za-z0-9-]{1,64}$'),
+  d jsonb not null               -- nome, base, un, port, com, em, por, fim ('' enquanto aberto)
+);
+create table if not exists public.tomb_marcas (
+  inv text not null references public.tomb_invs (id),
+  num integer not null references public.tomb_bens (num),
+  s text not null check (s in ('ok', 'div', 'nao')),
+  o text not null default '' check (length(o) <= 2000),
+  em text not null default '', por text not null default '',
+  primary key (inv, num)
+);
+create index if not exists tomb_marcas_num_idx on public.tomb_marcas (num);
+-- Os bens do inventário como estavam no encerramento: o que mudar depois não altera o inventário encerrado
+create table if not exists public.tomb_inv_bens (
+  inv text not null references public.tomb_invs (id),
+  num integer not null references public.tomb_bens (num),
+  un text not null default '',
+  d jsonb not null,
+  primary key (inv, num)
+);
+create index if not exists tomb_inv_bens_num_idx on public.tomb_inv_bens (num);
+
+create or replace function public.tomb_sou_adm() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select admin or dono or (tomb_adm and 'tombamento' = any (divisoes)) from perfis where id = auth.uid()), false)
+$$;
+create or replace function public.tomb_minhas_uns() returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce((select tomb_uns from perfis where id = auth.uid() and (admin or dono or 'tombamento' = any (divisoes))), '{}')
+$$;
+-- Quem usa o Tombamento. O usuário comum só recebe a própria linha
+create or replace function public.tomb_equipe() returns table (id uuid, nome text, adm boolean, uns text[])
+language sql stable security definer set search_path = public as $$
+  select p.id, coalesce(nullif(p.nome, ''), p.email), p.admin or p.dono or p.tomb_adm, p.tomb_uns from perfis p
+  where (p.admin or p.dono or 'tombamento' = any (p.divisoes)) and pode_ver('tombamento') and (tomb_sou_adm() or p.id = auth.uid())
+$$;
+create or replace function public.tomb_agora() returns text
+language sql stable set search_path = public as $$ select to_char(now() at time zone 'America/Fortaleza', 'YYYY-MM-DD HH24:MI') $$;
+
+-- Data em branco ou AAAA-MM-DD que existe
+create or replace function public.tomb_data_ok(t text) returns boolean
+language plpgsql immutable set search_path = public as $$
+begin
+  if coalesce(t, '') = '' then return true; end if;
+  if t !~ '^\d{4}-\d{2}-\d{2}$' then return false; end if;
+  perform t::date; return true;
+exception when others then return false; end $$;
+
+-- Confere os dados de um bem; para com uma mensagem se algo não vale
+create or replace function public.tomb_confere(b jsonb) returns void
+language plpgsql stable set search_path = public as $$
+declare k text; v jsonb; x jsonb;
+begin
+  for k, v in select * from jsonb_each(b) loop
+    if k in ('valor', 'vida', 'res') then
+      if jsonb_typeof(v) = 'null' and k = 'vida' then continue; end if;
+      if jsonb_typeof(v) <> 'number' or v::numeric < 0 or v::numeric > 1e12 or (k = 'res' and v::numeric >= 100) then raise exception 'Valor, vida útil ou residual fora do intervalo.'; end if;
+    elsif k in ('plaq', 'conf') then
+      if jsonb_typeof(v) <> 'boolean' then raise exception 'Dado inválido: %', k; end if;
+    elsif k in ('num', 'lanc', 'hist') then null; -- só o servidor escreve
+    elsif k = 'baixa' then
+      if jsonb_typeof(v) <> 'object' or length(v::text) > 6000 then raise exception 'Dado inválido: %', k; end if;
+      if b->>'sit' = 'baixado' and (coalesce(v->>'data', '') = '' or not tomb_data_ok(v->>'data') or btrim(coalesce(v->>'ato', '')) = '' or btrim(coalesce(v->>'mot', '')) = ''
+        or coalesce(jsonb_typeof(v->'bruto'), '') <> 'number' or coalesce(jsonb_typeof(v->'acum'), '') <> 'number' or coalesce(jsonb_typeof(v->'vv'), '') <> 'number') then
+        raise exception 'Informe a data, o motivo e o processo da baixa.';
+      end if;
+    elsif k = 'reav' then
+      if jsonb_typeof(v) <> 'array' or jsonb_array_length(v) > 100 then raise exception 'Dado inválido: %', k; end if;
+      for x in select * from jsonb_array_elements(v) loop
+        if coalesce(x->>'data', '') = '' or not tomb_data_ok(x->>'data') or btrim(coalesce(x->>'laudo', '')) = '' or length(x::text) > 3000
+          or coalesce(jsonb_typeof(x->'valor'), '') <> 'number' or coalesce(jsonb_typeof(x->'meses'), '') <> 'number' or coalesce(jsonb_typeof(x->'res'), '') <> 'number'
+        then raise exception 'Informe a data, o valor e o laudo da reavaliação.'; end if;
+        if (x->>'valor')::numeric <= 0 or (x->>'meses')::numeric < 0 or not (x->>'res')::numeric between 0 and 99.99 then raise exception 'Reavaliação com valor fora do intervalo.'; end if;
+      end loop;
+    elsif k in ('k', 'antigo', 'desc', 'marca', 'modelo', 'serie', 'placa', 'matr', 'end', 'area', 'estado', 'un', 'local', 'resp', 'ori', 'forn', 'nf', 'emp', 'proc', 'aq', 'uso', 'cls', 'obs', 'sit') then
+      if jsonb_typeof(v) <> 'string' or length(v #>> '{}') > 2000 then raise exception 'Texto inválido ou longo demais: %', k; end if;
+    else raise exception 'Campo desconhecido: %', k;
+    end if;
+  end loop;
+  if btrim(coalesce(b->>'desc', '')) = '' then raise exception 'Informe a descrição.'; end if;
+  if coalesce(b->>'k', '') not in ('m', 'i') or coalesce(b->>'sit', '') not in ('ativo', 'baixado') then raise exception 'Tipo ou situação inválidos.'; end if;
+  if b->>'sit' = 'baixado' and not b ? 'baixa' then raise exception 'Informe a data, o motivo e o processo da baixa.'; end if;
+  if not tomb_data_ok(b->>'aq') or not tomb_data_ok(b->>'uso') then raise exception 'Data inválida.'; end if;
+  if coalesce(b->>'aq', '') > left(tomb_agora(), 10) then raise exception 'A data de aquisição não pode ser futura.'; end if;
+  if coalesce(b->>'un', '') <> '' and not exists (select 1 from tomb_unidades u where u.id = b->>'un') then raise exception 'Secretaria não encontrada.'; end if;
+end $$;
+
+-- Cadastra um ou vários bens de uma vez (ou todos, ou nenhum). Sem "num", o bem recebe o próximo número.
+create or replace function public.tomb_criar(p_lista jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_adm boolean := tomb_sou_adm(); v_uns text[] := tomb_minhas_uns(); v_nome text := nome_usuario(); v_em text := tomb_agora();
+  v_fixos integer[]; v_num integer; v_prox integer; v_ult integer; v_dig integer; x jsonb; b jsonb; saida jsonb[] := '{}';
+begin
+  if not pode_ver('tombamento') then raise exception 'Você não tem acesso ao Tombamento.'; end if;
+  if coalesce(jsonb_typeof(p_lista), '') <> 'array' or jsonb_array_length(p_lista) = 0 then raise exception 'Nenhum bem para cadastrar.'; end if;
+  if jsonb_array_length(p_lista) > 3000 then raise exception 'Cadastre no máximo 3.000 bens por vez.'; end if;
+  perform pg_advisory_xact_lock(hashtext('tomb_numeracao')); -- um cadastro por vez: dois aparelhos nunca recebem o mesmo número
+  v_dig := coalesce((select nullif(regexp_replace(d->>'dig', '\D', '', 'g'), '')::int from tomb_config where chave = 'geral'), 6);
+  if exists (select 1 from jsonb_array_elements(p_lista) e where e ? 'num' and (jsonb_typeof(e->'num') <> 'number' or e->>'num' !~ '^[1-9][0-9]{0,8}$')) then
+    raise exception 'O número da plaqueta deve ter só algarismos (até 9) e ser maior que zero.'; end if;
+  v_fixos := array(select (e->>'num')::int from jsonb_array_elements(p_lista) e where e ? 'num');
+  select n into v_num from unnest(v_fixos) n group by n having count(*) > 1 limit 1;
+  if v_num is not null then raise exception 'A plaqueta % está repetida.', lpad(v_num::text, greatest(v_dig, length(v_num::text)), '0'); end if;
+  select num into v_num from tomb_bens where num = any (v_fixos) order by num limit 1;
+  if v_num is not null then raise exception 'A plaqueta % já existe.', lpad(v_num::text, greatest(v_dig, length(v_num::text)), '0'); end if;
+  v_ult := greatest(coalesce((select max(num) from tomb_bens), 0), coalesce((select (d->>'ultimo')::int from tomb_config where chave = 'numeracao'), 0));
+  v_prox := v_ult + 1;
+  for x in select * from jsonb_array_elements(p_lista) loop
+    if x ? 'num' then v_num := (x->>'num')::int;
+    else
+      while v_prox = any (v_fixos) loop v_prox := v_prox + 1; end loop;
+      v_num := v_prox; v_prox := v_prox + 1;
+    end if;
+    b := (x - array['num', 'lanc', 'conf', 'hist', 'baixa', 'reav']) || jsonb_build_object('num', v_num, 'sit', 'ativo',
+      'hist', jsonb_build_array(jsonb_build_object('t', 'Tombamento', 'x', left(coalesce(x->'hist'->0->>'x', ''), 2000), 'em', v_em, 'por', v_nome)));
+    if not v_adm then
+      if not coalesce(b->>'un', '') = any (v_uns) then raise exception 'Você não está nessa secretaria. Fale com o administrador.'; end if;
+      b := b || jsonb_build_object('lanc', auth.uid(), 'conf', false);
+    end if;
+    perform tomb_confere(b);
+    insert into tomb_bens (num, un, lanc, d) values (v_num, coalesce(b->>'un', ''), case when v_adm then null else auth.uid() end, b);
+    v_ult := greatest(v_ult, v_num); saida := saida || b;
+  end loop;
+  insert into tomb_config (chave, d) values ('numeracao', jsonb_build_object('ultimo', v_ult)) on conflict (chave) do update set d = excluded.d;
+  return to_jsonb(saida);
+end $$;
+
+-- Altera um bem e acrescenta uma linha ao histórico. p_n = quantas linhas o histórico tinha na tela de quem alterou:
+-- se outra pessoa mudou o bem nesse meio-tempo, nada é gravado.
+create or replace function public.tomb_altera(p_num integer, p_mud jsonb, p_ev jsonb, p_n integer) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_adm boolean := tomb_sou_adm(); v_uns text[] := tomb_minhas_uns(); velho jsonb; novo jsonb; k text;
+begin
+  if not pode_ver('tombamento') then raise exception 'Você não tem acesso ao Tombamento.'; end if;
+  select d into velho from tomb_bens where num = p_num for update;
+  if velho is null or not (v_adm or velho->>'un' = any (v_uns) or velho->>'lanc' is not distinct from auth.uid()::text) then raise exception 'Bem não encontrado.'; end if;
+  if jsonb_array_length(velho->'hist') is distinct from p_n then raise exception 'Outra pessoa alterou este bem agora. Confira os dados e repita.'; end if;
+  if jsonb_typeof(p_mud) is distinct from 'object' or p_mud ?| array['num', 'k', 'lanc', 'hist'] then raise exception 'Este dado não pode ser mudado.'; end if;
+  if coalesce(btrim(p_ev->>'t'), '') = '' or length(p_ev->>'t') > 60 or not tomb_data_ok(p_ev->>'data') then raise exception 'Registro inválido.'; end if;
+  if not v_adm then
+    if velho->>'lanc' is distinct from auth.uid()::text or velho->>'conf' is distinct from 'false' or velho->>'sit' <> 'ativo' then
+      raise exception 'Este lançamento já foi conferido. Peça a correção ao administrador.'; end if;
+    if p_mud ?| array['conf', 'sit', 'baixa', 'reav', 'plaq'] then raise exception 'Só o administrador do patrimônio faz isso.'; end if;
+    if p_mud ? 'un' and p_mud->>'un' is distinct from velho->>'un' and not coalesce(p_mud->>'un', '') = any (v_uns) then raise exception 'Você não está nessa secretaria. Fale com o administrador.'; end if;
+    p_ev := jsonb_build_object('t', 'Correção do lançamento', 'x', p_ev->>'x');
+  end if;
+  novo := velho || p_mud || jsonb_build_object('hist', (velho->'hist') || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    't', p_ev->>'t', 'x', left(coalesce(p_ev->>'x', ''), 2000), 'data', nullif(p_ev->>'data', ''), 'em', tomb_agora(), 'por', nome_usuario()))));
+  perform tomb_confere(novo);
+  update tomb_bens set d = novo, un = coalesce(novo->>'un', ''), alterado_em = now() where num = p_num;
+  return novo;
+end $$;
+
+-- Inventário: abertura e marcações assinadas pelo servidor; depois de aberto, só dá para encerrar
+create or replace function public.tomb_invs_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    if btrim(coalesce(new.d->>'nome', '')) = '' or coalesce(new.d->>'base', '') = '' or not tomb_data_ok(new.d->>'base') or length(new.d::text) > 6000 then raise exception 'Informe o nome e a data-base.'; end if;
+    new.d := new.d || jsonb_build_object('em', tomb_agora(), 'por', nome_usuario(), 'fim', '');
+  else
+    new.id := old.id; new.d := old.d || jsonb_build_object('fim', left(tomb_agora(), 10));
+  end if;
+  return new;
+end $$;
+drop trigger if exists tomb_invs_antes on public.tomb_invs;
+create trigger tomb_invs_antes before insert or update on public.tomb_invs for each row execute function public.tomb_invs_antes();
+create or replace function public.tomb_invs_depois() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin -- a mesma conta de "escopo" em tombamento.js
+  insert into tomb_inv_bens (inv, num, un, d)
+  select new.id, b.num, b.un, b.d - 'hist' from tomb_bens b
+  where (b.d->>'sit' <> 'baixado' or b.d->'baixa'->>'data' > new.d->>'base')
+    and (coalesce(b.d->>'aq', '') = '' or b.d->>'aq' <= new.d->>'base')
+    and (coalesce(new.d->>'un', '') = '' or b.un = new.d->>'un')
+  on conflict do nothing;
+  return null;
+end $$;
+drop trigger if exists tomb_invs_depois on public.tomb_invs;
+create trigger tomb_invs_depois after update on public.tomb_invs for each row
+  when (coalesce(old.d->>'fim', '') = '' and coalesce(new.d->>'fim', '') <> '') execute function public.tomb_invs_depois();
+create or replace function public.tomb_marcas_antes() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin new.em := tomb_agora(); new.por := nome_usuario(); return new; end $$;
+drop trigger if exists tomb_marcas_antes on public.tomb_marcas;
+create trigger tomb_marcas_antes before insert or update on public.tomb_marcas for each row execute function public.tomb_marcas_antes();
+
+alter table public.tomb_config enable row level security;
+alter table public.tomb_unidades enable row level security;
+alter table public.tomb_bens enable row level security;
+alter table public.tomb_invs enable row level security;
+alter table public.tomb_marcas enable row level security;
+alter table public.tomb_inv_bens enable row level security;
+revoke all on public.tomb_inv_bens from anon, authenticated;
+grant select on public.tomb_inv_bens to authenticated;
+drop policy if exists "tombamento le" on public.tomb_inv_bens;
+create policy "tombamento le" on public.tomb_inv_bens for select to authenticated using (
+  (select public.tomb_sou_adm()) or ((select public.pode_ver('tombamento')) and un = any ((select public.tomb_minhas_uns())::text[])));
+revoke all on public.tomb_config, public.tomb_unidades, public.tomb_bens, public.tomb_invs, public.tomb_marcas from anon, authenticated;
+grant select on public.tomb_config, public.tomb_unidades, public.tomb_bens, public.tomb_invs, public.tomb_marcas to authenticated;
+grant insert, update on public.tomb_config, public.tomb_unidades, public.tomb_invs, public.tomb_marcas to authenticated;
+
+drop policy if exists "tombamento le" on public.tomb_config;
+create policy "tombamento le" on public.tomb_config for select to authenticated using ((select public.pode_ver('tombamento')));
+drop policy if exists "adm inclui" on public.tomb_config;
+create policy "adm inclui" on public.tomb_config for insert to authenticated with check ((select public.tomb_sou_adm()) and chave <> 'numeracao');
+drop policy if exists "adm altera" on public.tomb_config;
+create policy "adm altera" on public.tomb_config for update to authenticated using ((select public.tomb_sou_adm()) and chave <> 'numeracao') with check ((select public.tomb_sou_adm()) and chave <> 'numeracao');
+
+drop policy if exists "tombamento le" on public.tomb_unidades;
+create policy "tombamento le" on public.tomb_unidades for select to authenticated using ((select public.pode_ver('tombamento')));
+drop policy if exists "adm inclui" on public.tomb_unidades;
+create policy "adm inclui" on public.tomb_unidades for insert to authenticated with check ((select public.tomb_sou_adm()));
+drop policy if exists "adm altera" on public.tomb_unidades;
+create policy "adm altera" on public.tomb_unidades for update to authenticated using ((select public.tomb_sou_adm())) with check ((select public.tomb_sou_adm()));
+
+-- Bens: o usuário comum lê os das secretarias dele e os que ele lançou
+drop policy if exists "tombamento le" on public.tomb_bens;
+create policy "tombamento le" on public.tomb_bens for select to authenticated using (
+  (select public.tomb_sou_adm()) or ((select public.pode_ver('tombamento')) and (un = any ((select public.tomb_minhas_uns())::text[]) or lanc = (select auth.uid()))));
+
+drop policy if exists "tombamento le" on public.tomb_invs;
+create policy "tombamento le" on public.tomb_invs for select to authenticated using (
+  (select public.tomb_sou_adm()) or ((select public.pode_ver('tombamento')) and (coalesce(d->>'un', '') = '' or d->>'un' = any ((select public.tomb_minhas_uns())::text[]))));
+drop policy if exists "adm inclui" on public.tomb_invs;
+create policy "adm inclui" on public.tomb_invs for insert to authenticated with check ((select public.tomb_sou_adm()));
+drop policy if exists "adm encerra" on public.tomb_invs;
+create policy "adm encerra" on public.tomb_invs for update to authenticated using ((select public.tomb_sou_adm()) and coalesce(d->>'fim', '') = '') with check ((select public.tomb_sou_adm()));
+
+-- Marcações: lê quem lê o bem; grava só o administrador, com o inventário aberto
+drop policy if exists "tombamento le" on public.tomb_marcas;
+create policy "tombamento le" on public.tomb_marcas for select to authenticated using (
+  (select public.tomb_sou_adm()) or exists (select 1 from public.tomb_bens b where b.num = tomb_marcas.num));
+drop policy if exists "adm inclui" on public.tomb_marcas;
+create policy "adm inclui" on public.tomb_marcas for insert to authenticated with check (
+  (select public.tomb_sou_adm()) and exists (select 1 from public.tomb_invs i where i.id = tomb_marcas.inv and coalesce(i.d->>'fim', '') = ''));
+drop policy if exists "adm altera" on public.tomb_marcas;
+create policy "adm altera" on public.tomb_marcas for update to authenticated
+  using ((select public.tomb_sou_adm()) and exists (select 1 from public.tomb_invs i where i.id = tomb_marcas.inv and coalesce(i.d->>'fim', '') = ''))
+  with check ((select public.tomb_sou_adm()) and exists (select 1 from public.tomb_invs i where i.id = tomb_marcas.inv and coalesce(i.d->>'fim', '') = ''));
+
+revoke execute on function public.tomb_sou_adm(), public.tomb_minhas_uns(), public.tomb_equipe(), public.tomb_agora(), public.tomb_data_ok(text), public.tomb_confere(jsonb),
+  public.tomb_criar(jsonb), public.tomb_altera(integer, jsonb, jsonb, integer), public.tomb_invs_antes(), public.tomb_invs_depois(), public.tomb_marcas_antes() from public, anon, authenticated;
+grant execute on function public.tomb_sou_adm(), public.tomb_minhas_uns(), public.tomb_equipe(), public.tomb_criar(jsonb), public.tomb_altera(integer, jsonb, jsonb, integer) to authenticated;
+
+do $$ declare t text; begin
+  foreach t in array array['tomb_config', 'tomb_unidades', 'tomb_bens', 'tomb_invs', 'tomb_marcas'] loop
+    begin execute format('alter publication supabase_realtime add table public.%I', t); exception when duplicate_object then null; end;
+  end loop;
+end $$;
+
+-- ============ Funções internas ============
+-- Por padrão o Postgres deixa qualquer um chamar qualquer função. As de gatilho são só do banco, e as de apoio às regras
+-- só fazem sentido para quem está logado.
+revoke execute on function
+  public.novo_perfil(), public.perfis_antes(), public.processos_antes(), public.processos_depois(), public.credor_novo(),
+  public.mensais_antes(), public.mensais_meses_antes()
+  from public, anon, authenticated;
+revoke execute on function
+  public.meu_setor(), public.sou_admin(), public.setor_responsavel(text), public.pode_mexer(text), public.pode_excluir(text), public.nome_usuario(),
+  public.transicao_ok(text, text), public.norm_credor(text), public.pode_apagar_foto(text), public.tok_contrato(text), public.contrato_bate(text, text)
+  from public, anon;
+grant execute on function public.tok_contrato(text), public.contrato_bate(text, text) to authenticated;
+do $$ begin
+  grant execute on all functions in schema public to service_role; -- servidor (leitura das capas grava em processos)
+exception when undefined_object then null; end $$;

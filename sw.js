@@ -1,13 +1,13 @@
 // Service worker: deixa a tela do app abrir mesmo sem internet.
 // Só guarda os arquivos do próprio app e as bibliotecas; nunca os dados do servidor.
-const CACHE = 'capas-v46';
+const CACHE = 'capas-v47';
 const BIBLIOTECAS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js',
 ];
 // app.js leva a versão no endereço (igual ao index.html): o aparelho nunca junta a tela de uma versão com o código de outra
-const SHELL = ['./', 'index.html', 'app.js?v=46', 'pareceres.js?v=46', 'contabilidade.js?v=46', 'ficha-timbre.png', 'ficha-carimbo.png', 'tombamento.html', 'tombamento.js?v=46', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'fontes/archivo.woff2', 'fontes/mono.woff2', 'marca/logo.svg', 'marca/logo-escuro.svg', 'marca/aba.svg'];
+const SHELL = ['./', 'index.html', 'app.js?v=47', 'pasta.js?v=47', 'pareceres.js?v=47', 'contabilidade.js?v=47', 'ficha-timbre.png', 'ficha-carimbo.png', 'tombamento.html', 'tombamento.js?v=47', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'fontes/archivo.woff2', 'fontes/mono.woff2', 'marca/logo.svg', 'marca/logo-escuro.svg', 'marca/aba.svg'];
 self.addEventListener('install', e => {
   // As bibliotecas vêm de outros sites: se um deles falhar, a versão nova entra assim mesmo e a biblioteca é guardada no primeiro uso
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))).then(() => Promise.allSettled(BIBLIOTECAS.map(u => c.add(u))))).then(() => self.skipWaiting()));

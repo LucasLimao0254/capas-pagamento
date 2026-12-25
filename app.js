@@ -3,7 +3,7 @@
 // O mesmo número fica em 3 lugares, trocados juntos a cada publicação: aqui, no index.html (data-versao e app.js?v=)
 // e no sw.js. O GitHub Pages guarda os arquivos por até 10 minutos: se o aparelho juntar uma tela antiga com este
 // app.js novo, busca a tela de novo e recarrega (uma vez só, para nunca ficar em laço).
-const VERSAO = '46';
+const VERSAO = '47';
 if (document.documentElement.dataset.versao !== VERSAO) {
   let ja = true; try { ja = sessionStorage.getItem('recarregou') === VERSAO; sessionStorage.setItem('recarregou', VERSAO); } catch { }
   if (!ja) {
@@ -175,7 +175,7 @@ function puxarParaFechar(j) {
 }
 /* ---- Janelas: foco e teclado ---- */
 // Ao abrir, o foco vai para a janela e o resto da tela fica fora do alcance do Tab; ao fechar, volta para onde estava.
-const JANELAS = ['sheet', 'contSheet', 'contEmp', 'acesso', 'mover', 'credSel', 'divSel', 'novoSel', 'parAss', 'pedido']; // de baixo para cima
+const JANELAS = ['ppSheet', 'sheet', 'contSheet', 'contEmp', 'acesso', 'mover', 'credSel', 'divSel', 'novoSel', 'parAss', 'pedido']; // de baixo para cima
 const focoAntes = new Map(); // janela aberta → quem tinha o foco
 function arrumarJanelas() {
   const on = i => $(i).classList.contains('on'), topo = JANELAS.filter(on).pop(), foco = document.activeElement;
@@ -573,7 +573,7 @@ function avisosHtml(c, comReceb) {
 function renderProcessos() {
   $('boxSetor').hidden = podeLancar() || !!meuPerfil().setor;
   $('boxSetor').textContent = 'Você ainda não tem setor definido: pode ver os processos, mas não alterá-los. Peça ao administrador para definir o seu setor.';
-  renderAcao(); renderSituacao();
+  renderAcao(); renderSituacao(); ppFaixaRender();
   if (idxDupDe !== geracao) idxDup = null;
   const vis = filtrar(filtros.p), todos = [...processos.values()];
   const lendo = todos.filter(lendoDeVerdade).length, erros = todos.filter(falhou).length;
@@ -638,6 +638,7 @@ const ACOES = {
   processos: { txt: () => pc ? 'Novo processo' : 'Novo', pode: () => lancaAqui(), op: () => [
     ['Fotos das capas', 'Uma ou várias. O app lê os dados', () => { $('chkDiarias').checked = false; $('fotos').click(); }],
     ['Fotos de diárias', 'O credor fica como Diárias', () => { $('chkDiarias').checked = true; $('fotos').click(); }],
+    ...(ppTem() ? [['Da pasta do computador', 'Lê os PDFs dos processos montados', () => ppDir || ppPastas.size ? ppAbrir() : ppEscolher()]] : []),
     ['Preencher à mão', 'Sem foto', () => { $('chkDiarias').checked = false; lancarManual(); }]] },
   mensais: { txt: () => pc ? 'Nova mensalidade' : 'Nova', pode: () => podeMensais() && mFormId === undefined, f: () => abrirFormMensal(null) },
   certidoes: { txt: () => pc ? 'Adicionar certidões' : 'Adicionar', pode: () => podeCertidoes(), op: () => [
@@ -1299,7 +1300,7 @@ const kvPasta = (modo, f) => new Promise((ok, no) => {
   r.onupgradeneeded = () => r.result.createObjectStore('kv');
   r.onerror = () => no(r.error);
   r.onsuccess = () => {
-    const tx = r.result.transaction('kv', modo), q = f(tx.objectStore('kv'));
+    const tx = r.result.transaction('kv', modo); let q; try { q = f(tx.objectStore('kv')); } catch (e) { r.result.close(); no(e); return; }
     tx.oncomplete = () => { r.result.close(); ok(q.result); }; tx.onerror = tx.onabort = () => { r.result.close(); no(tx.error); };
   };
 });
@@ -3144,7 +3145,7 @@ function aposPrimeiraCarga() {
   if (!podeAbrir(divisao)) abrirPermitida();
   verificarLocalAntigo();
   sincronizarPush();
-  iniciarPasta();
+  iniciarPasta(); ppIniciar();
   if (linkPendente) { const l = linkPendente; linkPendente = null; abrirLink(l); }
 }
 // Endereço que vem no aviso do celular: ./?processo=<id>, ./?filtro=comigo, ./?aba=mensais
@@ -3192,6 +3193,7 @@ async function aplicarAcesso() {
   await recarregarTudo();
 }
 function limparDados() {
+  ppLimpar();
   contLimpar();
   processos = new Dados(); mensais = new Dados(); mensaisMeses = new Dados(); certidoes = new Dados(); credores = new Dados(); idxCert = null; idxDup = null;
   cFila = []; pasta = null; pastaArqs = []; pastaPend = []; mSel = null; mVinc = false; selecao.clear(); salvarSelecao();
@@ -3224,7 +3226,7 @@ function saiuDoApp() {
   usuario = null; processos = new Dados(); entrouEm = new Map(); perfis = new Dados(); mensais = new Dados(); mensaisMeses = new Dados(); mFormId = undefined;
   // nada da conta anterior fica para quem entrar depois neste aparelho
   certidoes = new Dados(); credores = new Dados(); idxCert = null; idxDup = null; cFila = []; pasta = null; pastaArqs = []; pastaPend = []; pastaInfo = ''; mSel = null; mVinc = false;
-  parLimparTudo(); contLimpar(); selecao.clear(); salvarSelecao(); fecharPedido(null); fecharSeletorCredor();
+  ppLimpar(); parLimparTudo(); contLimpar(); selecao.clear(); salvarSelecao(); fecharPedido(null); fecharSeletorCredor();
   limparTelas();
   if (canal) { const ch = canal; canal = null; sb.removeChannel(ch); }
   $('hInfo').textContent = ''; $('hTitulo').textContent = 'ProCont';
@@ -3700,6 +3702,7 @@ document.addEventListener('keydown', e => {
     if (csAoEscolher) { fecharSeletorCredor(); return; }
     if (mv) { fecharMover(); return; }
     if (editId) { tentarFecharEditor(); return; }
+    if (ppAberta) { ppFechar(); return; }
     if (lote) { lote = null; renderProcessos(); return; }
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && editId && !$('edSalvar').hidden) { e.preventDefault(); salvarEditor(); return; }
@@ -3734,13 +3737,14 @@ window.addEventListener('drop', e => {
 let saiuEm = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { saiuEm = Date.now(); return; }
-  verificarPasta(false); verificarLiberacao(false);
+  verificarPasta(false); ppVerificar(false); verificarLiberacao(false);
   if (usuario && saiuEm && Date.now() - saiuEm > 120000) recarregarTudo();
 });
 // dias parados e leituras travadas mudam com o tempo: redesenha a cada minuto
 setInterval(() => { geracao++; if (usuario && !document.hidden) agendarRender(); }, 60000);
-// pasta das certidões: confere a cada 5 minutos com o app aberto (mesmo atrás de outra janela)
-setInterval(() => verificarPasta(false), 5 * 60000);
+// pastas das certidões e dos processos: confere a cada 5 minutos com o app aberto (mesmo atrás de outra janela)
+setInterval(() => { verificarPasta(false); ppVerificar(false); }, 5 * 60000);
+ppLigar();
 
 (async () => {
   if ('serviceWorker' in navigator) {

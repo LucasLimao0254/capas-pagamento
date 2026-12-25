@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR" data-versao="46">
+<html lang="pt-BR" data-versao="47">
 <head>
 <meta charset="utf-8">
 <!-- Só roda código deste site e das bibliotecas com endereço fixo (conferidas pelo "integrity"); só conversa com o Supabase do projeto. -->
@@ -10,7 +10,7 @@
 <meta name="color-scheme" content="light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ProCont">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -83,7 +83,8 @@ a,.lnk,button.link{color:var(--acc-txt);text-decoration:underline;text-decoratio
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--foco);outline-offset:2px}
 ::selection{background:#FFB700;color:#17181C}
-header{flex:none;position:relative;z-index:5;background:var(--bg);color:var(--txt);border-bottom:1px solid var(--lin);
+/* sticky (e não relative) + fundo opaco: é o que faz o iOS 26+ não borrar o topo do app instalado */
+header{flex:none;position:sticky;top:0;z-index:5;background:var(--bg);color:var(--txt);border-bottom:1px solid var(--lin);
   padding:calc(6px + env(safe-area-inset-top)) 6px 6px 16px;min-height:56px;display:flex;align-items:center;gap:8px}
 header h1{font-size:var(--t5);font-weight:700;font-stretch:var(--larga);margin:0;letter-spacing:-.015em;line-height:1.15}
 /* Divisões: no celular, o nome fica acima do título e o bloco todo é tocável; no computador, no alto do menu */
@@ -473,6 +474,28 @@ nav button{position:relative}
 .campo-sel{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--ctl);border-radius:var(--rc);padding:10px 12px;background:var(--campo);min-height:44px;text-align:left;cursor:pointer}
 .campo-sel span{min-width:0;overflow-wrap:anywhere}
 .campo-sel.vazio span{color:var(--mut)}
+/* Processos da pasta */
+#ppCorpo h3{margin:16px 0 0;font-size:var(--t4);font-weight:700}
+#ppCorpo h3+.muted{margin:2px 0 0}
+.ppg{padding:4px 14px}
+.pptop{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0 4px;font-size:var(--t3)}
+.ppit{display:flex;gap:4px;padding:10px 0;border-top:1px solid var(--lin)}
+.pptop+.ppit,.ppg>.ppit:first-child{border-top:0}
+.ppck{flex:none;display:flex;justify-content:center;align-items:flex-start;width:44px;min-height:44px;margin:-10px 0 0 -12px;padding-top:13px;cursor:pointer}
+.ppck input{margin:0}
+.ppc{flex:1;min-width:0}
+.ppc .t{display:flex;justify-content:space-between;gap:12px;font-weight:600;font-size:var(--t3)}
+.ppc .t span:first-child{min-width:0;overflow-wrap:anywhere}
+.ppc .t span:last-child{white-space:nowrap}
+.ppac{display:flex;gap:12px;margin:2px 0 -4px -6px}
+.ppac .lnk{min-height:36px}
+.ppform{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 10px}
+.ppform>div{min-width:0}
+.ppform .g2x{grid-column:1/-1}
+.ppg summary{cursor:pointer;min-height:40px;display:flex;align-items:center;font-size:var(--t3);font-weight:600}
+.ppg>.row{padding:0 0 10px}
+.pppe{position:sticky;bottom:calc(-1*var(--ppfim,18px));background:var(--bg);padding:12px 0}
+.pppe .btn{width:100%}
 .campo-sel svg{width:18px;height:18px;flex:none;stroke:var(--mut);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .dica-campo{font-size:var(--t2);color:var(--mut);margin-top:4px}
 #csNovo .btn{width:100%;margin-top:10px}
@@ -894,7 +917,8 @@ header small:empty{display:none}
   .ed-lado .foto{width:auto;max-width:100%;max-height:calc(100vh - 64px);object-fit:contain;margin:0}
   .ed-lado .foto.zoom{width:100%;max-height:none}
   .sheet h2 button{cursor:pointer}
-  #mover,#credSel,#pedido,#divSel,#novoSel,#acesso,#parAss{align-items:center;justify-content:center}
+  #ppSheet,#mover,#credSel,#pedido,#divSel,#novoSel,#acesso,#parAss{align-items:center;justify-content:center}
+  #ppSheet>div{max-width:760px;border-radius:var(--r);padding:18px 22px;height:auto;max-height:90vh}
   #credSel>div{max-width:560px;border-radius:var(--r);padding:18px 22px 22px;max-height:80vh}
   #mover>div,#pedido>div,#divSel>div,#novoSel>div,#acesso>div,#parAss>div{max-width:520px;border-radius:var(--r);padding:18px 22px 22px}
   /* Relatório em duas colunas */
@@ -1140,6 +1164,7 @@ header small:empty{display:none}
       <select id="pSit" aria-label="Filtrar por situação"></select>
       <div class="rbarra" id="pLoteBar" hidden></div>
       <div class="seg" id="pVisoes" role="group" aria-label="Como ver os processos"><button data-vis="lista">Lista</button><button data-vis="quadro">Quadro</button></div></div>
+    <div class="cpasta" id="ppFaixa" hidden></div><input type="file" id="ppArq" webkitdirectory multiple hidden>
     <div id="pResumo"></div>
     <div id="pLista"></div>
     <div id="pQuadro" hidden></div>
@@ -1447,6 +1472,13 @@ header small:empty{display:none}
     <div class="row mt"><button class="btn" id="acOk"></button><button type="button" class="btn per" id="acTirar">Tirar todo o acesso</button></div>
   </form>
 </div></div>
+<!-- PROCESSOS DA PASTA DO COMPUTADOR -->
+<div class="sheet" id="ppSheet" role="dialog" aria-modal="true" aria-labelledby="ppTit"><div>
+  <h2><span id="ppTit" tabindex="-1">Processos da pasta</span><button id="ppX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
+  <div id="ppCorpo"></div>
+  <div class="aviso" id="ppErro" role="alert"></div>
+  <div class="pppe" id="ppPe"><button class="btn" id="ppOk"></button></div>
+</div></div>
 <!-- CONTRATO E FICHA (Contratos) -->
 <div class="sheet" id="contSheet" role="dialog" aria-modal="true" aria-labelledby="contTit"><div>
   <h2><span id="contTit" tabindex="-1"></span><button id="contX" aria-label="Fechar"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></h2>
@@ -1485,8 +1517,9 @@ header small:empty{display:none}
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="config.js"></script>
-<script src="pareceres.js?v=46"></script>
-<script src="contabilidade.js?v=46"></script>
-<script src="app.js?v=46"></script>
+<script src="pareceres.js?v=47"></script>
+<script src="contabilidade.js?v=47"></script>
+<script src="pasta.js?v=47"></script>
+<script src="app.js?v=47"></script>
 </body>
 </html>
